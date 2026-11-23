@@ -61,7 +61,7 @@ func buildHTMLReport(snapshot map[string]any) []byte {
 	summary := reportMap(snapshot["summary"])
 	severityCounts := reportMap(summary["severityCounts"])
 	runs := reportMapSlice(snapshot["runs"])
-	findings := reportMapSlice(snapshot["findings"])
+	findings := reportOtherFindings(snapshot)
 	generatedAt := reportTimeText(snapshot["generatedAt"])
 
 	var output strings.Builder
@@ -124,17 +124,37 @@ func buildHTMLReport(snapshot map[string]any) []byte {
 		output.WriteString(`<section class="panel"><h2>Java 检测覆盖与诊断</h2><pre>` + html.EscapeString(reportJavaAnalysisText(run)) + `</pre></section>`)
 	}
 
-	output.WriteString(`<section class="panel"><h2>漏洞明细（` + strconv.Itoa(len(findings)) + `）</h2>`)
-	if truncated, _ := snapshot["findingsTruncated"].(bool); truncated {
-		output.WriteString(`<p class="warning"><strong>注意：</strong>漏洞明细已达到 50,000 条报告上限，当前内容已截断。</p>`)
+	sections := reportMapSlice(snapshot["sections"])
+	if truncated, _ := snapshot["findingsTruncated"].(bool); truncated && len(sections) > 0 {
+		output.WriteString(`<p class="warning">注意：明细已达到 50,000 条报告上限，当前内容已截断。</p>`)
 	}
-	if len(findings) == 0 {
-		output.WriteString(`<p class="empty">所选检测运行没有返回漏洞结果。</p>`)
+	for _, section := range sections {
+		entries := reportSectionFindings(snapshot, section)
+		output.WriteString(`<section class="panel"><h2>` + html.EscapeString(reportText(section["title"])) + "（" + strconv.Itoa(len(entries)) + "）</h2>")
+		for _, note := range reportSectionCoverageText(section) {
+			output.WriteString(`<p class="empty">` + html.EscapeString(note) + "</p>")
+		}
+		if len(entries) == 0 {
+			output.WriteString(`<p class="empty">本章无发现记录。</p>`)
+		}
+		for index, finding := range entries {
+			writeHTMLFinding(&output, index+1, finding)
+		}
+		output.WriteString("</section>")
 	}
-	for index, finding := range findings {
-		writeHTMLFinding(&output, index+1, finding)
+	if len(sections) == 0 || len(findings) > 0 {
+		output.WriteString(`<section class="panel"><h2>漏洞明细（` + strconv.Itoa(len(findings)) + `）</h2>`)
+		if truncated, _ := snapshot["findingsTruncated"].(bool); truncated {
+			output.WriteString(`<p class="warning"><strong>注意：</strong>漏洞明细已达到 50,000 条报告上限，当前内容已截断。</p>`)
+		}
+		if len(findings) == 0 {
+			output.WriteString(`<p class="empty">所选检测运行没有返回漏洞结果。</p>`)
+		}
+		for index, finding := range findings {
+			writeHTMLFinding(&output, index+1, finding)
+		}
+		output.WriteString(`</section>`)
 	}
-	output.WriteString(`</section>`)
 	if scaText := reportSCAText(snapshot["sca"]); scaText != "" {
 		output.WriteString(`<section class="panel"><h2>组件漏洞与三维影响分析</h2><pre>` + html.EscapeString(scaText) + `</pre></section>`)
 	}
@@ -221,7 +241,7 @@ func docxDocumentXML(snapshot map[string]any) string {
 	summary := reportMap(snapshot["summary"])
 	severityCounts := reportMap(summary["severityCounts"])
 	runs := reportMapSlice(snapshot["runs"])
-	findings := reportMapSlice(snapshot["findings"])
+	findings := reportOtherFindings(snapshot)
 
 	var body strings.Builder
 	body.WriteString(docxParagraph("BINARYSCAN  /  STATIC ANALYSIS", "Eyebrow"))
@@ -269,15 +289,34 @@ func docxDocumentXML(snapshot map[string]any) string {
 		body.WriteString(docxCodeParagraph(reportJavaAnalysisText(run)))
 	}
 
-	body.WriteString(docxParagraph("漏洞明细（"+strconv.Itoa(len(findings))+"）", "Heading1"))
-	if truncated, _ := snapshot["findingsTruncated"].(bool); truncated {
-		body.WriteString(docxParagraph("注意：漏洞明细已达到 50,000 条报告上限，当前内容已截断。", "Warning"))
+	sections := reportMapSlice(snapshot["sections"])
+	if truncated, _ := snapshot["findingsTruncated"].(bool); truncated && len(sections) > 0 {
+		body.WriteString(docxParagraph("注意：明细已达到 50,000 条报告上限，当前内容已截断。", "Warning"))
 	}
-	if len(findings) == 0 {
-		body.WriteString(docxParagraph("所选检测运行没有返回漏洞结果。", "Muted"))
+	for _, section := range sections {
+		entries := reportSectionFindings(snapshot, section)
+		body.WriteString(docxParagraph(reportText(section["title"])+"（"+strconv.Itoa(len(entries))+"）", "Heading1"))
+		for _, note := range reportSectionCoverageText(section) {
+			body.WriteString(docxParagraph(note, "Muted"))
+		}
+		if len(entries) == 0 {
+			body.WriteString(docxParagraph("本章无发现记录。", "Muted"))
+		}
+		for index, finding := range entries {
+			body.WriteString(docxFindingXML(index+1, finding))
+		}
 	}
-	for index, finding := range findings {
-		body.WriteString(docxFindingXML(index+1, finding))
+	if len(sections) == 0 || len(findings) > 0 {
+		body.WriteString(docxParagraph("漏洞明细（"+strconv.Itoa(len(findings))+"）", "Heading1"))
+		if truncated, _ := snapshot["findingsTruncated"].(bool); truncated {
+			body.WriteString(docxParagraph("注意：漏洞明细已达到 50,000 条报告上限，当前内容已截断。", "Warning"))
+		}
+		if len(findings) == 0 {
+			body.WriteString(docxParagraph("所选检测运行没有返回漏洞结果。", "Muted"))
+		}
+		for index, finding := range findings {
+			body.WriteString(docxFindingXML(index+1, finding))
+		}
 	}
 	if scaText := reportSCAText(snapshot["sca"]); scaText != "" {
 		body.WriteString(docxParagraph("组件漏洞与三维影响分析", "Heading1"))
@@ -486,6 +525,9 @@ func reportSourceLocation(finding map[string]any) string {
 
 func reportFindingLocation(finding map[string]any) (string, string) {
 	evidence, _ := finding["evidence"].(map[string]any)
+	if reportText(evidence["locationKind"]) == "configuration" {
+		return "配置文件位置", reportSourceLocation(finding)
+	}
 	if reportText(evidence["locationKind"]) != "bytecode" {
 		return "源码位置", reportSourceLocation(finding)
 	}

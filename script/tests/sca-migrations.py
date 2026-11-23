@@ -26,7 +26,7 @@ def main():
             sql(path.read_bytes())
             sql(("INSERT INTO fixture_migrations VALUES ('"+path.name+"');").encode())
             print('Applied',path.name)
-    for path in sorted((ROOT/'app/backend/migrations').glob('00001[4-8]_*.sql')):
+    for path in sorted((ROOT/'app/backend/migrations').glob('00001[4-9]_*.sql')):
         sql(path.read_bytes()); print('Repeated safely',path.name)
     sql(b'CREATE TABLE IF NOT EXISTS schema_migrations(version BIGINT UNSIGNED NOT NULL PRIMARY KEY,applied_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6));')
     for path in sorted((ROOT/'app/backend/migrations').glob('*.sql')):

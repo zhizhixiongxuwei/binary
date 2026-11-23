@@ -61,3 +61,23 @@ func TestCatalogFetchValidatesProtocolAndLanguage(t *testing.T) {
 		t.Fatal("invalid catalog identity accepted")
 	}
 }
+
+func TestCategorizedSelectionAlwaysIncludesSpecialRules(t *testing.T) {
+	cat := Catalog{Version: "checker-v1", CatalogVersion: "sha256:" + strings.Repeat("a", 64), Language: "c",
+		Rules: []Rule{
+			{ID: "code", Name: "code", Language: "c", Category: CodeDefect},
+			{ID: "other-code", Name: "other", Language: "c", Category: CodeDefect},
+			{ID: "malicious", Name: "malicious", Language: "c", Category: MaliciousCode},
+			{ID: "secret", Name: "secret", Language: "c", Category: SensitiveInformation},
+			{ID: "config", Name: "config", Language: "c", Category: ConfigurationSecurity},
+		},
+	}
+	selection, err := Select(cat, []string{"code"}, cat.CatalogVersion, false)
+	if err != nil || selection.EnabledCount != 4 || selection.Mode != "custom" || !selection.MatchesRequest([]string{"code"}) ||
+		!selection.MatchesRequest([]string{"code", "secret"}) || selection.MatchesRequest([]string{"other-code"}) {
+		t.Fatalf("selection=%+v err=%v", selection, err)
+	}
+	if _, err := Select(cat, []string{"secret"}, cat.CatalogVersion, false); err != ErrSelection {
+		t.Fatalf("request without ordinary rule succeeded: %v", err)
+	}
+}

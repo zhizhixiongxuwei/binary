@@ -11,7 +11,15 @@ export function useRuleSelectionState(options: {
   const keyword = shallowRef('')
   const cwe = shallowRef('')
   const selectedIds = shallowRef<ReadonlySet<string>>(new Set())
-  const rules = computed(() => options.catalog()?.rules ?? [])
+  const rules = computed(() => (options.catalog()?.rules ?? []).filter((rule) => !rule.category || rule.category === 'code_defect'))
+  const fixedGroups = computed(() => ([
+    { category: 'malicious_code', title: '恶意代码' },
+    { category: 'sensitive_information', title: '敏感信息' },
+    { category: 'configuration_security', title: '配置安全' },
+  ] as const).map((group) => ({
+    ...group,
+    rules: (options.catalog()?.rules ?? []).filter((rule) => rule.category === group.category),
+  })).filter((group) => group.rules.length > 0))
   const categories = computed(() => [...new Set(rules.value.flatMap((rule) => rule.cwes))].sort())
   const filteredRules = computed(() => rules.value.filter((rule) => ruleMatches(rule, keyword.value, cwe.value)))
   const selectedCount = computed(() => rules.value.filter((rule) => selectedIds.value.has(rule.id)).length)
@@ -43,6 +51,6 @@ export function useRuleSelectionState(options: {
     selectedIds.value = new Set(options.open() ? rules.value.map((rule) => rule.id) : [])
   }, { immediate: true })
 
-  return { keyword, cwe, selectedIds: readonly(selectedIds), rules, categories, filteredRules,
+  return { keyword, cwe, selectedIds: readonly(selectedIds), rules, fixedGroups, categories, filteredRules,
     selectedCount, canConfirm, clearFilters, selectAll, clearSelection, toggle, confirmation }
 }

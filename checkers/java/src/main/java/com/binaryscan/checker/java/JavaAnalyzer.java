@@ -105,6 +105,8 @@ final class JavaAnalyzer {
                 if (emitter.enabled(HARDCODED_KEY)) evaluateHardcodedKey(creation, emitter);
                 if (emitter.enabled(COMMAND_INJECTION) && (project == null || project.security == null)) evaluateProcessBuilder(creation, emitter);
             }
+            SensitiveCredentials.analyze(unit, enabledRules, (rule, node, message) ->
+                emitter.emit(RuleCatalog.rule(rule), node, message, SensitiveCredentials.redactedEvidence(rule)));
             if (emitter.enabled(TRUST_HOSTNAME)) evaluateHostnameImplementations(unit, emitter);
             if (emitter.enabled(TRUST_X509)) evaluateTrustManagers(unit, emitter);
             if (emitter.enabled(NULL_DEREFERENCE)) {
@@ -154,7 +156,7 @@ final class JavaAnalyzer {
         if (!("SecretKeySpec".equals(type) || "PBEKeySpec".equals(type)) || creation.getArguments().isEmpty()) return;
         ExpressionFacts.Fact key = ExpressionFacts.inspect(creation.getArgument(0));
         if (key.hardcodedBytes() || ("PBEKeySpec".equals(type) && key.constant() != null && !key.dynamic())) {
-            emitter.emit(HARDCODED_KEY, creation, type + " is constructed from key material embedded in source code");
+            emitter.emit(HARDCODED_KEY, creation, type + " is constructed from key material embedded in source code", SensitiveCredentials.redactedEvidence(HARDCODED_KEY.id()));
         }
     }
 

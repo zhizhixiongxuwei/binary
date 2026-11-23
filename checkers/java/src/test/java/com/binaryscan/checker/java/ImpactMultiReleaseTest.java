@@ -23,9 +23,13 @@ class ImpactMultiReleaseTest {
   byte[] bytes=Files.readAllBytes(archive);String sha=ImpactGraph.sha(bytes);String view8=null;
   for(int release:List.of(8,11,17,21)) {
    var target=new ImpactGraph.Target("a".repeat(64),"sample.jar","test",List.of("Vulnerable"));
-   var result=new ImpactGraph(new ImpactGraph.Request("java-impact-v1",sha,release,"java",List.of(),List.of(new ImpactGraph.Input(sha,"sample.jar",bytes.length)),List.of(target))).analyze(temp).results().get(target.occurrenceId());
+   var input=List.of(new ImpactGraph.Input(sha,"sample.jar",bytes.length));
+   var result=new ImpactGraph(new ImpactGraph.Request("java-impact-v1",sha,release,"java",List.of(),input,List.of(target))).analyze(temp).results().get(target.occurrenceId());
    assertEquals(release==8?"not_reachable":"reachable",result.state());
    if(release==8)view8=result.viewDigest();else assertNotEquals(view8,result.viewDigest());
+   var alternative = new ImpactGraph(new ImpactGraph.Request("java-impact-v2",sha,release,"java",List.of(),input,List.of(target),SootUpImpact.VERSION)).analyze(temp).results().get(target.occurrenceId());
+   assertEquals(result.state(), alternative.state(), alternative.diagnostics().toString());
+   assertEquals(result.viewDigest(), alternative.viewDigest());
   }
  }
 }

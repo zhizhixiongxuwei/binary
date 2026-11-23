@@ -70,6 +70,9 @@ final class JavaAnalyzerTest {
                     file.setWritable(true, false);
                     Cookie cookie = null;
                     cookie.setSecure(false);
+                    String password = "fixture-password-local";
+                    String accessToken = "fixture-token-local";
+                    java.sql.DriverManager.getConnection("jdbc:fixture", "sample", "fixture-connection-local");
                 }
             }
             """;
@@ -79,7 +82,8 @@ final class JavaAnalyzerTest {
             .map(Models.Finding::ruleId).collect(Collectors.toSet());
 
         assertEquals(Set.of(), Set.copyOf(analysis.diagnostics()));
-        var localRules = new java.util.HashSet<>(JavaAnalyzer.RULE_IDS);
+        var localRules = RuleCatalog.RULES.stream().filter(rule -> !rule.category().equals("configuration_security"))
+            .map(RuleCatalog.Rule::id).collect(Collectors.toSet());
         localRules.removeAll(Set.of(SecurityAnalysis.JACKSON, SecurityAnalysis.JWT, SecurityAnalysis.WEB_EXEC, SecurityAnalysis.CLASS_LOAD, SecurityAnalysis.WEB_IMPLANT, SecurityAnalysis.AUTH_BYPASS));
         assertEquals(localRules, actual);
         for (String id : localRules) {

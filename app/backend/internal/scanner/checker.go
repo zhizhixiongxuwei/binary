@@ -60,15 +60,16 @@ type checkerRequest struct {
 }
 
 type checkerFinding struct {
-	RuleID   string         `json:"ruleId"`
-	Severity string         `json:"severity"`
-	CWE      string         `json:"cwe"`
-	Path     string         `json:"path"`
-	Line     int            `json:"line"`
-	Column   int            `json:"column"`
-	Title    string         `json:"title"`
-	Message  string         `json:"message"`
-	Evidence map[string]any `json:"evidence"`
+	configSource *checkerSourceEvidence
+	RuleID       string         `json:"ruleId"`
+	Severity     string         `json:"severity"`
+	CWE          string         `json:"cwe"`
+	Path         string         `json:"path"`
+	Line         int            `json:"line"`
+	Column       int            `json:"column"`
+	Title        string         `json:"title"`
+	Message      string         `json:"message"`
+	Evidence     map[string]any `json:"evidence"`
 }
 
 type checkerResponse struct {
@@ -174,7 +175,7 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 				if err := javaSession.upload(ctx, []checkerSource{{Path: manifest.JavaTypeIndex.Path, Content: string(body)}}); err != nil {
 					return err
 				}
-			} else if project.sourceKind == "jvm" {
+			} else if project.sourceKind == "jvm" && project.input.detectedFormat.String != "apk" && project.input.detectedFormat.String != "dex" {
 				partial = true
 				diagnostics = append(diagnostics, "Java type and resource context is absent in this historical project; decompile the original again to enable dependency/configuration/XML analysis")
 			}
@@ -201,7 +202,7 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 			Version: "checker-v1", ProjectID: project.id, Language: project.language, Files: batch,
 		}
 		if project.selection != nil {
-			request.RuleIDs = project.selection.EnabledRuleIDs
+			request.RuleIDs = checkerSourceRuleIDs(project.selection)
 			request.CatalogVersion = project.selection.CatalogVersion
 		}
 		response, err := callChecker(ctx, client, url, request)
@@ -298,9 +299,36 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 		javaSession.close()
 	}
 
+	configFindings, configCoverage, err := e.checkConfiguration(ctx, project, sources)
+	if err != nil {
+		return err
+	}
+	if len(configFindings) > checkerFindingLimit-len(allFindings) {
+		configFindings = configFindings[:checkerFindingLimit-len(allFindings)]
+		configCoverage.Status = "partial"
+	}
+	allFindings = append(allFindings, configFindings...)
+	if configCoverage != nil && (configCoverage.Status == "partial" || configCoverage.Status == "unavailable") {
+		partial = true
+	}
+	sensitivePaths := make(map[string]bool)
+	for _, finding := range allFindings {
+		if finding.Evidence["redactSnippet"] == true || project.selection != nil &&
+			project.selection.Categories[finding.RuleID] == checkrules.SensitiveInformation {
+			sensitivePaths[finding.Path] = true
+		}
+	}
+
 	job.ReportProgress(ctx, "publishing", 0, 1, "steps")
 	validated := make([]validatedCheckerFinding, 0, len(allFindings))
 	for _, finding := range allFindings {
+		if finding.configSource != nil {
+			validated = append(validated, validatedCheckerFinding{
+				finding: finding, source: *finding.configSource, startLine: finding.Line,
+				startColumn: 1, endLine: finding.Line, endColumn: 1,
+			})
+			continue
+		}
 		cleaned, cleanErr := storage.CleanRelativePath(finding.Path)
 		source, exists := sources[cleaned]
 		if cleanErr != nil || !exists {
@@ -325,8 +353,8 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 			continue
 		}
 		snippet, snippetStart := sourceSnippet(source.lines, line, 2)
-		if finding.Evidence["redactSnippet"] == true {
-			snippet = "[配置密钥值已脱敏；请在受控源码视图中核对原文件]"
+		if sensitivePaths[cleaned] {
+			snippet = "[此文件含敏感信息，检测结果中的源码片段已脱敏]"
 			snippetStart = line
 		}
 		if project.language == "java" && !verifyJavaNullnessTrace(finding.Evidence, sources) {
@@ -347,6 +375,12 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 	metadata := map[string]any{
 		"projectId": project.id, "language": project.language, "batchCount": len(responses),
 	}
+	if configCoverage != nil {
+		artifact["configurationCoverage"] = configCoverage
+		artifact["configurationFindings"] = configFindings
+		metadata["configurationCoverage"] = configCoverage
+	}
+
 	if project.frameworks != nil {
 		artifact["frameworkEvidence"] = project.frameworks
 		metadata["frameworkEvidence"] = project.frameworks
@@ -415,7 +449,7 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 			(task_id, run_id, source_project_id, source_file_id, finding_type, language,
 			 severity, rule_id, cwe, logical_path, start_line, start_column, end_line,
 			 end_column, title, message, snippet, snippet_start_line, details)
-			VALUES (?, ?, ?, ?, 'code', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			VALUES (?, ?, ?, NULLIF(?, ''), 'code', ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
@@ -433,7 +467,7 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 				truncate(finding.finding.CWE, 32), truncate(finding.finding.Path, 1024),
 				finding.startLine, finding.startColumn, finding.endLine, finding.endColumn,
 				truncate(finding.finding.Title, 512), truncate(finding.finding.Message, 8192),
-				finding.snippet, finding.snippetStartLine, evidence); err != nil {
+				nullableCheckerSnippet(finding.snippet), nullableCheckerLine(finding.snippetStartLine), evidence); err != nil {
 				return fmt.Errorf("insert checker finding: %w", err)
 			}
 		}
@@ -468,6 +502,31 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 		}
 		return nil
 	})
+}
+
+func nullableCheckerSnippet(snippet string) any {
+	if snippet == "" {
+		return nil
+	}
+	return snippet
+}
+
+func nullableCheckerLine(line int) any {
+	if line == 0 {
+		return nil
+	}
+	return line
+}
+
+// Configuration-only rules run against verified resources in Scanner.
+func checkerSourceRuleIDs(selection *checkrules.Selection) []string {
+	result := make([]string, 0, len(selection.EnabledRuleIDs))
+	for _, id := range selection.EnabledRuleIDs {
+		if selection.Categories[id] != checkrules.ConfigurationSecurity {
+			result = append(result, id)
+		}
+	}
+	return result
 }
 
 func validateCheckerSelection(ctx context.Context, url, language string, selection *checkrules.Selection) error {

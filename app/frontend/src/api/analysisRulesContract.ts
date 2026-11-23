@@ -42,7 +42,10 @@ export function parseAnalysisRuleCatalog(value: unknown): AnalysisRuleCatalog {
     const rule = object(value, 'rule')
     const severity = text(rule.severity, 'severity').toUpperCase()
     if (!['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(severity) || typeof rule.default_enabled !== 'boolean' || rule.language !== lang) throw new AnalysisRulesContractError('rule metadata')
-    return { id: ruleIDs([rule.id])[0]!, name: text(rule.name, 'name'), description: text(rule.description, 'description'),
+    const category = rule.category
+    if (category !== undefined && (lang === 'python' || category !== 'code_defect' && category !== 'malicious_code'
+      && category !== 'sensitive_information' && category !== 'configuration_security')) throw new AnalysisRulesContractError('rule category')
+    return { ...(category ? { category } : {}), id: ruleIDs([rule.id])[0]!, name: text(rule.name, 'name'), description: text(rule.description, 'description'),
       cwes: texts(rule.cwes, 'cwes'), severity, language: lang, default_enabled: rule.default_enabled,
       limitations: texts(rule.limitations, 'limitations') }
   })

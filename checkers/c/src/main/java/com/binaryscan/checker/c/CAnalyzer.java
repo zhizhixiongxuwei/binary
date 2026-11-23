@@ -53,8 +53,14 @@ final class CAnalyzer {
     }
 
     List<Models.Finding> analyze(Models.SourceFile file, Set<String> enabledRules) {
+        return analyzeWithCoverage(file, enabledRules).findings();
+    }
+
+    record Analysis(List<Models.Finding> findings, boolean complete) {}
+
+    Analysis analyzeWithCoverage(Models.SourceFile file, Set<String> enabledRules) {
         if (!RULE_IDS.containsAll(enabledRules)) throw new IllegalArgumentException("unknown rule");
-        if (enabledRules.isEmpty()) return List.of();
+        if (enabledRules.isEmpty()) return new Analysis(List.of(), true);
         // 一次只分析一个逻辑源码文件，避免不同反编译文件的符号表相互污染。
         var lexer = new PseudoCLexer(CharStreams.fromString(file.content()));
         var stream = new CommonTokenStream(lexer);
@@ -72,9 +78,22 @@ final class CAnalyzer {
         if (emitter.enabled("cwe-562-stack-address")) evaluateReturns(tokens, symbols, emitter);
         if (emitter.enabled("cwe-369-zero-divisor")) evaluateZeroDivisors(tokens, emitter);
 
+        boolean complete = NativeSecurityAnalyzer.analyze(tokens, calls, enabledRules, (token, rule, message, evidence) -> {
+            RuleCatalog.Rule definition = RuleCatalog.rule(rule);
+            emitter.emit(token, rule, definition.severity(), definition.cwes().getFirst(), definition.name(), message, evidence);
+        });
+        Set<Long> remoteExecutionPositions = new HashSet<>();
+        for (Models.Finding finding : emitter.findings) {
+            if (finding.ruleId().equals(NativeSecurityAnalyzer.REMOTE_EXECUTION)) {
+                remoteExecutionPositions.add(((long) finding.line() << 32) | finding.column());
+            }
+        }
+        emitter.findings.removeIf(finding -> finding.ruleId().equals("cwe-78-command")
+            && remoteExecutionPositions.contains(((long) finding.line() << 32) | finding.column()));
+
         emitter.findings.sort(Comparator.comparingInt(Models.Finding::line)
             .thenComparingInt(Models.Finding::column).thenComparing(Models.Finding::ruleId));
-        return emitter.findings;
+        return new Analysis(emitter.findings, complete);
     }
 
     private static void evaluateCalls(List<Token> tokens, List<CallSite> calls,
@@ -414,7 +433,7 @@ final class CAnalyzer {
         return false;
     }
 
-    private static int matching(List<Token> tokens, int open, String left, String right) {
+    static int matching(List<Token> tokens, int open, String left, String right) {
         int depth = 0;
         for (int index = open; index < tokens.size(); index++) {
             if (text(tokens.get(index), left)) depth++;
@@ -423,7 +442,7 @@ final class CAnalyzer {
         return -1;
     }
 
-    private static List<Token> stripOuterParentheses(List<Token> input) {
+    static List<Token> stripOuterParentheses(List<Token> input) {
         List<Token> tokens = input;
         while (tokens.size() >= 2 && text(tokens.getFirst(), "(") && text(tokens.getLast(), ")")
             && matching(tokens, 0, "(", ")") == tokens.size() - 1) {
@@ -432,7 +451,7 @@ final class CAnalyzer {
         return tokens;
     }
 
-    private static Optional<BigInteger> integer(List<Token> input) {
+    static Optional<BigInteger> integer(List<Token> input) {
         List<Token> tokens = stripOuterParentheses(input);
         if (tokens.isEmpty()) return Optional.empty();
         boolean negative = false;
@@ -454,12 +473,12 @@ final class CAnalyzer {
         }
     }
 
-    private static boolean isStringLiteral(List<Token> tokens) {
+    static boolean isStringLiteral(List<Token> tokens) {
         List<Token> stripped = stripOuterParentheses(tokens);
         return !stripped.isEmpty() && stripped.stream().allMatch(token -> token.getType() == PseudoCLexer.StringLiteral);
     }
 
-    private static String stringLiteralValue(List<Token> tokens) {
+    static String stringLiteralValue(List<Token> tokens) {
         StringBuilder value = new StringBuilder();
         for (Token token : stripOuterParentheses(tokens)) {
             if (token.getType() != PseudoCLexer.StringLiteral) continue;
@@ -512,7 +531,7 @@ final class CAnalyzer {
         return null;
     }
 
-    private static String normalizeSymbol(String raw) {
+    static String normalizeSymbol(String raw) {
         String name = raw.toLowerCase(Locale.ROOT).replaceFirst("^_+", "");
         if (name.startsWith("isoc99_")) name = name.substring("isoc99_".length());
         if (name.endsWith("_chk")) name = name.substring(0, name.length() - 4);
@@ -521,15 +540,15 @@ final class CAnalyzer {
     private static boolean isTypeWord(Token token) {
         return token != null && TYPE_WORDS.contains(token.getText().toLowerCase(Locale.ROOT));
     }
-    private static boolean isIdentifier(Token token) { return token != null && token.getType() == PseudoCLexer.Identifier; }
-    private static boolean text(Token token, String expected) { return token != null && expected.equals(token.getText()); }
+    static boolean isIdentifier(Token token) { return token != null && token.getType() == PseudoCLexer.Identifier; }
+    static boolean text(Token token, String expected) { return token != null && expected.equals(token.getText()); }
     private static boolean contains(List<Token> tokens, String expected) {
         return tokens.stream().anyMatch(token -> text(token, expected));
     }
 
     private record Symbols(Map<String, List<Long>> arrays, Set<String> locals,
                            Set<String> pointers, Set<Integer> declarationIndexes) {}
-    private record CallSite(Token name, int nameIndex, int closeIndex, List<List<Token>> arguments) {}
+    record CallSite(Token name, int nameIndex, int closeIndex, List<List<Token>> arguments) {}
     private record PointerState(boolean offset, boolean nonHeap) {}
 
     private static final class Emitter {

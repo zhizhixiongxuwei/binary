@@ -58,7 +58,7 @@ function checkboxId(id: string): string { return `${dialogId}-${encodeURICompone
     @update:model-value="(visible: boolean) => { if (!visible) close() }"
   >
     <template #header>
-      <div class="rules-heading"><ListChecks :size="22" aria-hidden="true" /><div><h2>选择本次检测规则</h2><p>默认选择全部规则，可调整本次检测范围。</p></div></div>
+      <div class="rules-heading"><ListChecks :size="22" aria-hidden="true" /><div><h2>选择本次检测规则</h2><p>{{ selection.fixedGroups.value.length ? "普通缺陷默认全选，以下固定规则随本次检测执行。" : "默认选择全部规则，可调整本次检测范围。" }}</p></div></div>
     </template>
     <div class="rules-content" :aria-busy="loading || pending">
       <dl v-if="catalog" class="rules-engine" aria-label="当前检测引擎与规则目录">
@@ -75,8 +75,8 @@ function checkboxId(id: string): string { return `${dialogId}-${encodeURICompone
           <label class="rules-category"><span>CWE 分类</span><select v-model="selection.cwe.value" aria-label="按 CWE 分类筛选规则" :disabled="blocked"><option value="">全部分类</option><option v-for="category in selection.categories.value" :key="category" :value="category">{{ category }}</option></select></label>
         </div>
         <div class="rules-selection-toolbar">
-          <span>显示 {{ selection.filteredRules.value.length }} / {{ catalog.rules.length }} 条</span>
-          <div><button type="button" :disabled="blocked" title="选择目录中的全部规则，包括筛选外的规则" @click="selection.selectAll">全选</button><button type="button" :disabled="blocked || !selection.selectedCount.value" @click="selection.clearSelection">清空选择</button></div>
+          <span>显示 {{ selection.filteredRules.value.length }} / {{ selection.rules.value.length }} 条</span>
+          <div><button type="button" :disabled="blocked" title="选择全部可选规则，包括筛选外的规则" @click="selection.selectAll">全选</button><button type="button" :disabled="blocked || !selection.selectedCount.value" @click="selection.clearSelection">清空选择</button></div>
         </div>
         <div class="rules-list" role="group" aria-label="本次启用的检测规则">
           <article v-for="rule in selection.filteredRules.value" :key="rule.id" class="rule-row" :class="{ 'rule-row--selected': selection.selectedIds.value.has(rule.id) }">
@@ -90,16 +90,38 @@ function checkboxId(id: string): string { return `${dialogId}-${encodeURICompone
           </article>
           <div v-if="!selection.filteredRules.value.length" class="rules-no-match" role="status"><span>没有符合筛选条件的规则。</span><button type="button" @click="selection.clearFilters">清除筛选</button></div>
         </div>
+        <section v-for="group in selection.fixedGroups.value" :key="group.category" class="fixed-rules">
+          <h3>{{ group.title }} <small>固定执行 · {{ group.rules.length }} 条</small></h3>
+          <ul>
+            <li v-for="rule in group.rules" :key="rule.id">
+              <strong>{{ rule.name }}</strong>
+              <span class="rule-severity" :class="`rule-severity--${rule.severity.toLowerCase()}`">{{ ruleSeverityLabel(rule.severity) }}</span>
+              <code>{{ rule.id }}</code>
+              <p class="rule-description">{{ rule.description }}</p>
+              <details v-if="rule.limitations.length" class="rule-limitations">
+                <summary>适用范围与限制</summary>
+                <ul><li v-for="limitation in rule.limitations" :key="limitation">{{ limitation }}</li></ul>
+              </details>
+            </li>
+          </ul>
+        </section>
       </template>
       <p class="rules-scope">规则选择仅用于本次检测。严重度采用引擎默认值。</p>
     </div>
     <template #footer>
-      <div class="rules-footer"><div aria-live="polite"><strong>已选 {{ selection.selectedCount.value }} / {{ catalog?.rules.length ?? 0 }} 条</strong><span v-if="catalog?.rules.length && !selection.selectedCount.value">请至少选择一条规则。</span></div><div><el-button :disabled="pending" @click="close">取消</el-button><el-button type="primary" :disabled="!selection.canConfirm.value" :loading="pending" data-confirm="analysis-rules" @click="confirm">{{ pending ? '正在确认…' : '开始检测' }}</el-button></div></div>
+      <div class="rules-footer"><div aria-live="polite"><strong>已选 {{ selection.selectedCount.value }} / {{ selection.rules.value.length }} 条可选规则</strong><span v-if="catalog?.rules.length && !selection.selectedCount.value">{{ selection.fixedGroups.value.length ? "请至少选择一条普通缺陷规则。" : "请至少选择一条规则。" }}</span></div><div><el-button :disabled="pending" @click="close">取消</el-button><el-button type="primary" :disabled="!selection.canConfirm.value" :loading="pending" data-confirm="analysis-rules" @click="confirm">{{ pending ? '正在确认…' : '开始检测' }}</el-button></div></div>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
+.fixed-rules { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 14px; }
+.fixed-rules h3 { margin: 0 0 8px; font-size: 14px; }
+.fixed-rules h3 small { margin-left: 8px; font-weight: 400; }
+.fixed-rules > ul { margin: 0; padding: 0; list-style: none; }
+.fixed-rules > ul > li { padding: 8px 0; }
+.fixed-rules code, .fixed-rules .rule-severity { margin-left: 8px; }
+
 .rules-heading { display: flex; align-items: center; gap: 11px; color: var(--primary); }
 .rules-heading h2 { margin: 0; color: var(--ink-950); font-size: 18px; }
 .rules-heading p { margin: 5px 0 0; color: var(--ink-500); font-size: 12px; }

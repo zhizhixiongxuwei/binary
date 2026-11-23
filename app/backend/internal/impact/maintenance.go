@@ -22,7 +22,7 @@ func (s Store) Maintain(ctx context.Context) error {
  FROM vulnerability_dispositions d JOIN vulnerability_occurrences o ON o.id=d.occurrence_id JOIN tasks t ON t.id=o.task_id AND t.deleted_at IS NULL
  JOIN environment_versions old ON old.id=d.environment_version_id JOIN environment_profiles p ON p.id=old.profile_id
  JOIN environment_versions latest ON latest.profile_id=p.id AND latest.revision=p.revision
- JOIN runs r ON r.id=(SELECT last_run.id FROM runs last_run JOIN environment_versions last_env ON last_env.id=JSON_UNQUOTE(JSON_EXTRACT(last_run.request,'$.environmentVersionId')) WHERE last_run.task_id=o.task_id AND last_run.kind='impact_analysis' AND last_env.profile_id=p.id ORDER BY last_run.created_at DESC,last_run.id DESC LIMIT 1)
+ JOIN runs r ON r.id=(SELECT last_run.id FROM runs last_run JOIN environment_versions last_env ON last_env.id=JSON_UNQUOTE(JSON_EXTRACT(last_run.request,'$.environmentVersionId')) WHERE last_run.task_id=o.task_id AND last_run.kind='impact_analysis' AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(last_run.request,'$.comparison')),'false')<>'true' AND last_env.profile_id=p.id ORDER BY last_run.created_at DESC,last_run.id DESC LIMIT 1)
  LEFT JOIN vulnerability_assessments a ON a.id=d.assessment_id
  WHERE (d.expires_at<=UTC_TIMESTAMP(6) OR old.revision<>p.revision OR (d.source='policy' AND a.knowledge_digest<>?) OR (d.source='manual' AND d.status='open' AND d.override_until<=UTC_TIMESTAMP(6)))
  AND (old.revision<>p.revision OR NOT EXISTS(SELECT 1 FROM runs pending WHERE pending.id=d.pending_run_id AND pending.status IN ('queued','running')))

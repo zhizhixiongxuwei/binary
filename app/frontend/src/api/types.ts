@@ -437,7 +437,10 @@ export interface DecompileProjectDeletionOperation {
   error_message: string | null
 }
 
+export type AnalysisRuleCategory = 'code_defect' | 'malicious_code' | 'sensitive_information' | 'configuration_security'
+
 export interface AnalysisRuleDefinition {
+  category?: AnalysisRuleCategory
   id: string
   name: string
   description: string
@@ -561,6 +564,7 @@ export interface CAnalysisFinding {
   source_project_id?: string
   source_file_id?: string
   source_path?: string
+  location_kind?: 'configuration'
   location: CAnalysisLocation
   message: string
   snippet?: string
@@ -719,6 +723,7 @@ export interface JavaAnalysisFinding {
   source_project_id?: string
   source_file_id?: string
   source_path?: string
+  location_kind?: 'configuration'
   callable: JavaAnalysisCallableIdentity
   location: JavaAnalysisLocation | null
   bytecode?: JavaBytecodeLocation

@@ -17,8 +17,19 @@
     <javaparser.version>3.28.2</javaparser.version>
     <jackson-bom.version>2.21.5</jackson-bom.version>
     <log4j2.version>2.25.5</log4j2.version>
+    <sootup.version>3.0.1</sootup.version>
   </properties>
   <dependencies>
+    <dependency>
+      <groupId>org.soot-oss</groupId>
+      <artifactId>sootup.java.bytecode.frontend</artifactId>
+      <version>${sootup.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.soot-oss</groupId>
+      <artifactId>sootup.callgraph</artifactId>
+      <version>${sootup.version}</version>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-web</artifactId>

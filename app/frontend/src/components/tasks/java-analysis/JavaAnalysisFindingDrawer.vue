@@ -141,7 +141,7 @@ function openSource(): void {
           </dd>
         </div>
         <div v-if="finding.location">
-          <dt><MapPin :size="13" aria-hidden="true" />源码位置</dt>
+          <dt><MapPin :size="13" aria-hidden="true" />{{ finding.location_kind === 'configuration' ? '配置文件位置' : '源码位置' }}</dt>
           <dd><code>{{ locationLabel(finding) }}</code></dd>
         </div>
         <div v-else-if="finding.decompiled_location">

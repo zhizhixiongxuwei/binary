@@ -351,23 +351,33 @@ export function deriveTaskStageProgress(
   entries: readonly TaskExecutionLogEntry[] = [],
 ): TaskStageProgress {
   if (source.analysis_mode === 'sbom' || source.analysis_mode === 'java_sca') {
-    const definitions: StageDefinition[] = [
+    const sbom = source.analysis_mode === 'sbom'
+    const scaEntries = entries.filter((entry) => entry.analyzer === 'sca')
+    const latest = scaEntries[scaEntries.length - 1]
+    const impactPhases = new Set(['bytecode-reachability', 'impact-evaluation', 'impact-code'])
+    const impact = Boolean(latest?.runId && scaEntries.some((entry) =>
+      entry.runId === latest.runId && impactPhases.has(entry.phase ?? ''),
+    ))
+    const definitions: StageDefinition[] = impact ? [
       { id: 'queued', label: '等待调度' },
-      { id: 'preparing', label: '清单与组件识别' },
+      { id: 'preparing', label: '准备目标环境' },
+      { id: 'analyzing', label: '分析漏洞影响' },
+      { id: 'completed', label: '保存结果' },
+    ] : [
+      { id: 'queued', label: '等待调度' },
+      { id: 'preparing', label: sbom ? '校验清单并识别组件' : '识别包内组件' },
       { id: 'scanning', label: '组件漏洞匹配' },
-      { id: 'analyzing', label: '目标环境影响分析' },
       { id: 'completed', label: '保存结果' },
     ]
-    const latest = [...entries].reverse().find(e => e.analyzer === 'sca')
     const execution = source.execution_status ?? ''
-    const completed = ['SCAN_COMPLETED', 'SCAN_PARTIAL', 'COMPLETED'].includes(execution)
-      || latest?.phase === 'completed' && !['QUEUED', 'SCANNING', 'PREPARING'].includes(execution)
-    const failed = execution === 'SCAN_FAILED' || execution === 'FAILED' || latest?.phase === 'failed'
+    const failed = execution === 'SCAN_FAILED' || execution === 'FAILED'
     const cancelled = execution === 'CANCELLED' || source.status.toUpperCase() === 'CANCELLED'
-    let index = latest?.phase === 'component-vulnerabilities' ? 2
-      : ['bytecode-reachability', 'impact-evaluation', 'impact-code'].includes(latest?.phase ?? '') ? 3
-      : latest ? 1 : 0
-    if (completed) index = definitions.length
+    const completed = !failed && !cancelled && ['SCAN_COMPLETED', 'SCAN_PARTIAL'].includes(execution)
+    const phase = latest?.phase
+    const index = completed ? definitions.length
+      : phase === 'publishing' ? 3
+      : impact || phase === 'component-vulnerabilities' || phase === 'completed' ? 2
+      : latest && phase !== 'queued' ? 1 : 0
     return {
       stages: buildStages(definitions, index, failed ? 'failed' : cancelled ? 'cancelled' : completed ? null : 'current'),
       outcome: failed ? 'failed' : cancelled ? 'cancelled' : completed ? 'succeeded' : latest ? 'active' : 'queued',
@@ -375,9 +385,10 @@ export function deriveTaskStageProgress(
       indeterminate: !completed && !failed && !cancelled && Boolean(latest),
       summary: failed ? '组件分析失败，请查看执行日志' : cancelled ? '组件分析已取消'
         : completed ? (execution === 'SCAN_PARTIAL' ? '分析已结束，部分组件或漏洞证据覆盖受限' : '组件分析结果已保存')
-        : latest?.title ?? '等待组件分析任务开始；三维分析可在漏洞工作台发起',
+        : phase === 'completed' || phase === 'failed' ? '等待下一阶段更新'
+        : latest?.title ?? '等待组件分析任务开始',
       workflow: 'source-analysis',
-      workflowLabel: source.analysis_mode === 'sbom' ? 'SBOM 与组件漏洞分析' : 'Java 组件漏洞与影响分析',
+      workflowLabel: impact ? '漏洞影响分析' : sbom ? 'SBOM 清单扫描' : 'Java 组件漏洞扫描',
       ...(latest ? { updatedAt: latest.createdAt } : {}),
     }
   }

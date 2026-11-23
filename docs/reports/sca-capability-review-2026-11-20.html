@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>BinaryScan 能力核查 · SBOM 与 Java 漏洞影响分析</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172b31;
+      --muted: #4b6067;
+      --accent: #08665a;
+      --line: #dbe4e1;
+      --wash: #eef6f3;
+      --paper: #f6f7f4;
+      --warm: #fff5e6;
+      --warn: #78440a;
+      font-family: 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+      line-height: 1.72;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    .wrap { width: min(1080px, calc(100% - 44px)); margin-inline: auto; }
+    .masthead { background: #12342f; color: #f6fbf8; padding: 42px 0 38px; border-bottom: 5px solid #8fc6ae; }
+    .masthead p { color: #d0e6dc; margin: 0; }
+    h1 { max-width: 820px; margin: .25em 0 .3em; font-size: clamp(1.85rem, 4vw, 3rem); line-height: 1.22; letter-spacing: -.025em; }
+    h2 { margin: 0 0 .6em; font-size: clamp(1.35rem, 3vw, 1.75rem); line-height: 1.38; }
+    h3 { margin: 1.5em 0 .4em; font-size: 1.07rem; line-height: 1.48; }
+    p { margin: .5em 0 .9em; }
+    ul, ol { margin: .6em 0 .85em; padding-inline-start: 1.55em; }
+    li + li { margin-top: .48em; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid #166f60; outline-offset: 4px; border-radius: 2px; }
+    nav { display: flex; flex-wrap: wrap; gap: .35rem 1.3rem; padding: 15px 0; font-size: .9rem; }
+    nav a { text-decoration-thickness: 1px; }
+    main { padding-bottom: 38px; }
+    section { padding: 25px 30px; background: #fff; border: 1px solid var(--line); border-radius: 14px; margin-bottom: 14px; }
+    .overview { border-top: 3px solid #20927c; }
+    .overview dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; gap: 14px; }
+    .overview dl > div { padding: 14px 17px; background: var(--wash); border-radius: 9px; }
+    dt { font-weight: 700; }
+    dd { margin: .35em 0 0; }
+    .pill { display: inline-block; border-radius: 5px; padding: 1px 8px; color: var(--accent); background: #e6f3ed; font-weight: 700; font-size: .82rem; }
+    .pill.warn { color: var(--warn); background: var(--warm); }
+    .overview .pill { margin-bottom: .4em; }
+    .table-box { overflow-x: auto; border: 1px solid var(--line); border-radius: 9px; margin: .85em 0; }
+    table { width: 100%; border-collapse: collapse; text-align: left; min-width: 670px; font-size: .93rem; }
+    th, td { padding: 10px 13px; vertical-align: top; }
+    thead th { background: var(--wash); color: #254f47; }
+    tbody tr + tr { border-top: 1px solid var(--line); }
+    th[scope="row"] { min-width: 115px; }
+    .formats td:nth-child(2) { min-width: 160px; }
+    .dimensions td:nth-child(2) { width: 27%; }
+    .notes { background: var(--wash); padding: 11px 14px; border-left: 3px solid #20927c; border-radius: 3px; }
+    .notes.warn { background: var(--warm); border-color: #b67522; }
+    .source, .scope { color: var(--muted); font-size: .86rem; }
+    .source { margin: 1em 0 0; }
+    .source a + a { margin-left: .65em; }
+    code { font-family: Consolas, 'Courier New', monospace; font-size: .92em; overflow-wrap: anywhere; background: #f1f4f3; border-radius: 3px; padding: .12em .25em; }
+    .masthead code { color: #effbf6; background: #29514a; }
+    @media (max-width: 730px) {
+      .wrap { width: calc(100% - 26px); }
+      .masthead { padding: 30px 0 23px; }
+      section { padding: 19px 16px; }
+      .overview dl { grid-template-columns: 1fr; gap: 8px; }
+    }
+    @media print {
+      :root, section, .masthead { color: #171717; background: white; }
+      .wrap { width: 100%; }
+      .masthead { padding: 0 0 12px; border-bottom-width: 1px; }
+      .masthead p, .masthead code { color: #333; background: white; }
+      section { border: 0; padding: 12px 0; break-inside: auto; }
+      nav { display: none; }
+      h1, h2, h3 { break-after: avoid; }
+      table { min-width: 0; }
+      .table-box { overflow: visible; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap">
+      <p>BinaryScan · 2026 年 11 月 20 日</p>
+      <h1>SBOM 扫描与 Java 漏洞影响分析</h1>
+      <p>核查基线为 <code>yanshou</code> 分支 <code>3233ff9</code> 及当前工作区改动。</p>
+    </div>
+  </header>
+  <div class="wrap">
+    <nav aria-label="报告目录">
+      <a href="#summary">核查结论</a>
+      <a href="#sbom">清单格式与解析</a>
+      <a href="#java">JAR / WAR 可达性</a>
+      <a href="#triage">三维分析与自动忽略</a>
+      <a href="#ui">页面位置</a>
+      <a href="#improvements">优化建议</a>
+      <a href="#evidence">验证范围</a>
+    </nav>
+    <main>
+      <section id="summary" class="overview" aria-labelledby="summary-title">
+        <h2 id="summary-title">核查结论</h2>
+        <dl>
+          <div>
+            <dt><span class="pill">已支持</span><br>SPDX、SWID、CycloneDX</dt>
+            <dd>按指定版本导入，生成组件与依赖清单，再离线匹配已知漏洞。匹配覆盖取决于包身份、版本和漏洞库。</dd>
+          </div>
+          <div>
+            <dt><span class="pill warn">已支持 · 规则有限</span><br>JAR / WAR 漏洞可达性</dt>
+            <dd>普通 JAR、Spring Boot JAR 和 WAR 均可做静态字节码分析。内置代码目标规则目前覆盖 1 个 CVE。</dd>
+          </div>
+          <div>
+            <dt><span class="pill warn">已支持 · 需配置</span><br>三维分析与自动忽略</dt>
+            <dd>默认仅建议。启用自动策略且满足证据门槛时，实例可标记为已忽略，原始命中与处置记录保留。</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section id="sbom" aria-labelledby="sbom-title">
+        <h2 id="sbom-title">1. 清单格式、可提取内容与技术栈</h2>
+        <div class="table-box" tabindex="0" role="region" aria-label="清单格式与解析能力表">
+          <table class="formats">
+            <thead><tr><th scope="col">标准</th><th scope="col">已支持输入</th><th scope="col">归一化后的内容</th><th scope="col">解析与校验</th></tr></thead>
+            <tbody>
+              <tr>
+                <th scope="row">SPDX</th>
+                <td>2.3 JSON 和 Tag/Value。2.3.1 官方示例也适用，文档版本值仍为 <code>SPDX-2.3</code>。</td>
+                <td>文档命名空间、包标识、名称、版本、供应方、包路径、外部引用（含 PURL、CPE）、SHA-256 及关系。文件与片段可随原文保留，组件库存以包为粒度。</td>
+                <td>Go <code>encoding/json</code> 与嵌入的 SPDX 2.3 JSON Schema。Tag/Value 由 <code>spdx/tools-golang</code> v0.5.7 读取，经片段顺序适配后转成 JSON 校验。</td>
+              </tr>
+              <tr>
+                <th scope="row">SWID</th>
+                <td>ISO/IEC 19770-2:2015 XML 单标签，以及由已导入标签组成的显式本地集合。</td>
+                <td><code>tagId</code>、软件名、版本、创建方、实体和链接。集合可解析显式成员间的 <code>swid:</code> 引用和相对路径，可用 <code>tagId → PURL</code> 映射补充包身份。</td>
+                <td>Go <code>encoding/xml</code> 读取结构，Scanner 容器内的 libxml2 <code>xmllint</code> 使用嵌入的 SWID XSD 离线校验。远端链接作为引用保留。</td>
+              </tr>
+              <tr>
+                <th scope="row">CycloneDX</th>
+                <td>1.4、1.5、1.6 的 JSON 和 XML。</td>
+                <td>清单序列号、主体组件、嵌套组件、<code>bom-ref</code>、名称、组、版本、供应方、PURL、CPE、SHA-256 和依赖边。输入附带的漏洞或 VEX 声明和原文一起保留，并生成相应诊断。</td>
+                <td>Go JSON/XML 解析，按版本选用嵌入的 JSON Schema 或 XSD。JSON 校验使用 <code>santhosh-tekuri/jsonschema/v6</code> v6.0.2。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p>校验后统一写入组件库存，再将已识别身份的组件转换成 CycloneDX 1.6 JSON，由 Trivy 0.74.0 的 <code>sbom</code> 子命令使用本地数据库匹配。系统按组件实例归档漏洞编号、严重性、说明、修复版本、原始 CVSS 与数据来源。原始清单、归一化清单和 Trivy 原始结果均可追溯。</p>
+        <p>解析器按内容判断格式。JSON 校验使用本地嵌入 Schema，拒绝重复键和远端 Schema 加载。XML 禁止 DTD 并以 <code>xmllint --nonet</code> 校验。应用设置了 64 MiB 清单大小和 10 万组件的解析上限。</p>
+        <p class="notes">匹配依赖可解析的受支持生态 PURL。只有组件名、无版本、PURL 与声明版本冲突，或仅有当作元数据保存的 CPE 时，组件可能显示为「待确认」。这时零命中可能来自覆盖不足。外部 VEX 声明也需要独立核验才能用于处置。</p>
+        <p>版本边界由应用校验器控制。SPDX XML/RDF/YAML、SPDX 3.x、CycloneDX 1.7 及 SWID 的其他版本或二进制序列化均未接入。当前产品输出聚焦组件与漏洞，许可证合规、签名验证和完整 SBOM 字段浏览未形成独立功能。</p>
+        <p class="source">源码 <a href="../../app/backend/internal/sbom/parse.go">格式分派与校验 · parse.go:74</a><a href="../../app/backend/internal/sbom/model.go">库存与匹配身份 · model.go:87</a><a href="../../app/backend/internal/sbom/collection.go">SWID 集合</a><a href="../../app/backend/internal/scanner/sca.go">离线扫描 · sca.go:129</a><a href="../../app/backend/internal/sca/model.go">漏洞字段与映射</a></p>
+      </section>
+
+      <section id="java" aria-labelledby="java-title">
+        <h2 id="java-title">2. 二进制 JAR / WAR 可达性如何实现</h2>
+        <ol>
+          <li><strong>从归档识别组件。</strong>创建任务时选择「Java 组件漏洞分析」。Go 用 <code>archive/zip</code> 枚举归档，递归识别嵌套 JAR，包括 Boot 的 <code>BOOT-INF/lib</code> 和 WAR 的 <code>WEB-INF/lib</code>。从 <code>META-INF/maven/**/pom.properties</code> 读取 Maven 坐标，记录实例路径和文件摘要，再用 Trivy 匹配。遇到同一归档内多个坐标或缺少元数据时会留下诊断。</li>
+          <li><strong>按所选环境构建字节码视图。</strong>配置 Java 8、11、17 或 21、应用类型、自定义入口，以及显式选用的本地外部依赖。Scanner 根据 CVE、组件 PURL 和归档路径匹配已审校的代码目标规则，通过内部 <code>java-impact-v1</code> 会话提交输入与目标。Java Checker 校验长度和 SHA-256，按目标 Java 版本选择 Multi-Release JAR 的生效 class。</li>
+          <li><strong>从入口遍历静态调用图。</strong>独立限时子 JVM 使用 Spring ASM 读取字节码，采用 CHA（类层次分析）近似虚方法和接口分派，同时处理普通调用、类初始化及部分可识别 Lambda。普通 Java 使用 <code>main</code> 和显式入口等根节点，Spring/WAR 另外保守纳入应用的公共方法和构造器。上传类只作为字节码输入读取。</li>
+          <li><strong>按漏洞实例返回调用证据。</strong>图中到达该归档实例内的规则目标时，记录入口到目标的调用路径、引擎版本和视图摘要。目标存在、入口有效且相关图覆盖完整时，才能给出「模型范围内不可达」。目标缺失、缺依赖、反射、未建模 JDK 调用或资源超限均可能产生「未知」。关闭维度则显示「未分析」。</li>
+        </ol>
+        <p class="notes">内置代码目标规则目前只有 Apache Commons Text 的 <code>CVE-2022-42889</code>，按审校的类名前缀确定目标范围。其他漏洞可以出现在组件命中列表里，缺少对应代码规则时保留未知。静态「可达」表示模型找到路径，利用是否成立还取决于实际输入、配置和部署条件。四个目标 Java 版本用于选择字节码视图和兼容检查，运行库语义目前只覆盖少量经审校的基础操作。</p>
+        <p>普通薄 JAR 或 WAR 如果依赖部署时注入的库，组件扫描只覆盖制品中能识别的库存。环境里补充的外部依赖参与调用图解析，其自身漏洞需通过单独的组件扫描识别。</p>
+        <p class="source">源码 <a href="../../app/backend/internal/jvmarchive/inventory.go">Java 归档库存</a><a href="../../app/backend/internal/scanner/impact.go">规则映射与编排</a><a href="../../checkers/java/src/main/java/com/binaryscan/checker/java/ImpactGraph.java">ASM 调用图</a><a href="../java-impact-v1.md">内部协议与资源上限</a></p>
+      </section>
+
+      <section id="triage" aria-labelledby="triage-title">
+        <h2 id="triage-title">3. 三维分析和自动过滤</h2>
+        <div class="table-box" tabindex="0" role="region" aria-label="漏洞影响分析三个维度表">
+          <table class="dimensions">
+            <thead><tr><th scope="col">维度</th><th scope="col">结果状态</th><th scope="col">判定依据与当前覆盖</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">漏洞可达性</th><td>可达、模型范围内不可达、未知、未分析</td><td>基于字节码调用路径与覆盖诊断。只有相应规则标记目标覆盖完整、代码结果完整且输入、视图与规则绑定时，负结论才能作为排除证据。</td></tr>
+              <tr><th scope="row">环境兼容性</th><td>适用、不适用、未知、未分析</td><td>产品称「环境适用性」，检查目标部署是否满足漏洞规则中的必要环境条件。依赖环境事实和审校规则，范围限于漏洞适用性，Java 或依赖升级兼容性测试属于另一个问题。</td></tr>
+              <tr><th scope="row">漏洞攻击向量</th><td>条件满足、条件不满足、未知、未分析</td><td>产品称「触发条件」，以规则和已验证事实评估漏洞成立所需前提。原始 CVSS 向量与评分保持来源值，可在证据抽屉核对。当前没有基于部署自动重算 CVSS 或识别实际外部暴露面的能力。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>内置的环境与触发条件规则目前覆盖 Apache Log4j 2 的 <code>CVE-2021-45105</code>。内置两条 CVE 规则覆盖的维度不同，三维开关可以一起启用，单条漏洞仍可能只在其中一个或两个维度有有效结论。SBOM 任务可以按目标环境分析后两维，字节码可达性要通过 Java 归档任务运行。</p>
+        <h3>从事实到处置</h3>
+        <ol>
+          <li><strong>选环境和策略。</strong>操作员选择目标环境版本，勾选维度，设置有效期。默认「仅分析并建议」（默认有效期 24 小时）。需要自动处置时，选择「满足证据门槛时自动忽略」，再发起分析。</li>
+          <li><strong>按证据排除。</strong>环境与触发条件要求事实被标为已验证、有证据内容且未过期。评估器按审校规则比对这些事实。对于含多条备选分支的完整规则，每条分支都须被至少一项已验证的必要条件排除，证据可以来自两个维度。代码侧的完整不可达也可单独构成排除理由。低严重性、口头声明或内网标签本身不足以触发忽略。</li>
+          <li><strong>按漏洞实例和环境处置。</strong>自动策略只将满足条件的实例在该环境标为「已忽略」，仍可通过状态筛选和历史查看。实例已有处置范围全部有效忽略时，任务层的实例汇总才显示「已忽略」。审计记录保留规则、评估、理由和状态变化。</li>
+          <li><strong>到期后重新纳入。</strong>相关证据到期、环境改版或规则包摘要变化时，查询会把旧处置视为失效，后台可排队重评。人工恢复待处置有保留期限。环境版本、处置 revision 和运行标识共同限制晚到结果覆盖较新处置。</li>
+        </ol>
+        <p class="source">源码 <a href="../../app/backend/internal/impact/rules.go">内置及离线规则包</a><a href="../../app/backend/internal/impact/evaluate.go">三维评估与证据门槛</a><a href="../../app/backend/internal/disposition/store.go">人工及自动处置</a><a href="../../app/backend/internal/sca/store.go">有效处置和多环境汇总</a><a href="../../app/backend/internal/impact/maintenance.go">失效重评</a></p>
+      </section>
+
+      <section id="ui" aria-labelledby="ui-title">
+        <h2 id="ui-title">页面入口与展示位置</h2>
+        <div class="table-box" tabindex="0" role="region" aria-label="系统页面入口与字段表">
+          <table>
+            <thead><tr><th scope="col">位置</th><th scope="col">可查看或操作的内容</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">新建任务</th><td><code>/tasks/new</code> 可选「SBOM 清单扫描」或「Java 组件漏洞分析」。Java 归档的常规二进制分析仍是另一种任务模式。</td></tr>
+              <tr><th scope="row">检测结果 → 漏洞分析</th><td>SBOM 的「组件清单」「漏洞命中」页签显示标准、版本、格式、组件数、依赖关系数、漏洞数、扫描质量、组件列表和诊断。Java 的「包内组件」页签可查看归档路径和识别状态。清单对照、SWID 集合也在组件页签内。</td></tr>
+              <tr><th scope="row">漏洞与可达性</th><td>Java 页签中可选择或维护目标环境，开始可达性分析。展开「分析维度与处置策略」设置开关、自动忽略与有效期。可达性结果卡展示状态、耗时及四类可达性计数，可跳到漏洞明细。SBOM 的「漏洞命中」里对应入口为「按目标环境分析漏洞影响」。</td></tr>
+              <tr><th scope="row">漏洞明细 → 更多筛选</th><td>主表可按处置状态、严重性和 Java 可达性筛选。更多筛选包含环境适用性、触发条件与处置来源。Java 主表显示可达性和处置状态，后两维的具体结论进入证据抽屉查看。</td></tr>
+              <tr><th scope="row">查看证据</th><td>「漏洞证据与处置」抽屉显示组件、修复版本、目标环境、三维结果、有效期、调用路径、覆盖缺口，以及原始 CVSS、条件证据与分析历史。具备写权限的用户可人工忽略或恢复待处置。</td></tr>
+              <tr><th scope="row">规则、状态与导出</th><td>工作台「分析覆盖与规则」可查看规则包摘要信息。管理员可在「系统维护」（<code>/system</code>）核对 SBOM、Java 字节码引擎、影响规则与数据库探针。任务「检测结果 → 报告」可生成报告快照，支持 JSON、HTML、DOCX，其中包含选定运行与相关处置证据。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="source">源码 <a href="../../app/frontend/src/components/uploads/UnifiedUploadWorkspace.vue">上传模式</a><a href="../../app/frontend/src/components/tasks/TaskDetailPanel.vue">任务详情入口</a><a href="../../app/frontend/src/components/tasks/sca/ScaWorkspace.vue">结果、筛选和证据 · ScaWorkspace.vue:618</a><a href="../../app/backend/internal/app/system_status.go">系统能力探针</a><a href="../../app/backend/internal/app/sca_report.go">报告快照</a></p>
+      </section>
+
+      <section id="improvements" aria-labelledby="improvements-title">
+        <h2 id="improvements-title">建议优先优化的地方</h2>
+        <div class="table-box" tabindex="0" role="region" aria-label="优化建议与优先级表">
+          <table>
+            <thead><tr><th scope="col">优先级</th><th scope="col">当前表现</th><th scope="col">改进方向与验收</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">P0<br>离线漏洞库</th><td>本机 Scanner 的漏洞库与 Java 库快照均更新于 2026-10-23，距核查日 28 天，且两份元数据的 <code>NextUpdate</code> 已过。扫描按设计使用本地快照。</td><td>通过既有离线库发布机制更新并校验两份快照，在结果页和导出中标明扫描所用快照时间及过期状态。验收时使用同一库存重扫，核对命中差异与快照记录。</td></tr>
+              <tr><th scope="row">P0<br>运行口径</th><td>当前可达性卡片按某次影响分析运行统计，漏洞列表查询主要按任务和环境档案筛选。行上的可达性取该环境版本内仍有效的最近评估，未绑定卡片的运行 ID。重新扫描、历史分析和多环境情况下，两处数据可能不一致。</td><td>贯通扫描运行 ID、影响分析运行 ID、环境版本 ID，明确「本次运行」和「当前有效处置」两个视图。用重扫、环境升版、人工恢复和筛选的组合场景回归卡片、明细和导出。</td></tr>
+              <tr><th scope="row">P1<br>规则与调用图</th><td>内置规则只有两条，常见框架入口采用保守集合，运行库和动态调用覆盖有限，容易出现未知或较宽的正向路径。</td><td>按真实归档命中频次优先增加经审校的 CVE 规则，逐步识别 Spring/Servlet 注册入口、服务加载和常见回调。分别统计规则覆盖率、未知原因和负结论的回归结果。</td></tr>
+              <tr><th scope="row">P1<br>归档识别与证据来源</th><td>私有库、shaded 多坐标或缺 <code>pom.properties</code> 的包容易失去精确身份。部署时引入的外部依赖未计入同一归档的组件扫描库存。环境事实的「已验证」目前由操作员填写证据文本和标记。</td><td>引入带来源的构建锁文件、内部组件目录或哈希映射，支持将显式部署依赖纳入按环境构建的库存。为环境事实关联结构化证据和核验责任人。用薄 JAR、重定位包和事实到期样例验证。</td></tr>
+              <tr><th scope="row">P2<br>清单和明细可读性</th><td>SBOM 页面主要展示依赖数量和组件表，依赖边有 API 可读。证据来自多个层级，部分历史和来源依赖展开原始 JSON。</td><td>增加可搜索的直接和传递依赖视图、按未知原因筛选、环境与触发条件列，以及免输任务 ID 的本地依赖选择器。用大清单和多环境任务验证分页顺序与可定位性。</td></tr>
+              <tr><th scope="row">P2<br>大清单性能</th><td>扫描命中回配会对每条结果遍历组件集合，漏洞分页还会逐实例读取历史评估和处置。</td><td>按 bom-ref 与 PURL 建索引，并按页批量读取当前评估和处置。优先用重复 PURL、同漏洞多实例以及大清单基准验证回配准确性和查询耗时。</td></tr>
+              <tr><th scope="row">P2<br>后台任务运维</th><td>扫描、反编译和源码检测共用 MySQL 任务协作机制，各 Worker 通过槽位、租约和心跳控制并发。</td><td>在系统维护页按任务类型集中展示队列积压、排队时长、重试次数和部分完成原因。用归档处理与 Java 分析混合负载测量等待时间，再按运行数据调整槽位。</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="source">源码 <a href="../../app/backend/internal/capability/probe.go">快照探针</a><a href="../../app/frontend/src/components/tasks/sca/ScaWorkspace.vue">运行与表格取数 · ScaWorkspace.vue:92、131、260</a><a href="../../app/backend/internal/sca/store.go">按任务筛选和历史查询 · store.go:121</a><a href="../../app/backend/internal/sca/model.go">归档实例回配 · model.go:36</a><a href="../architecture.md">服务拓扑与任务协作</a></p>
+      </section>
+
+      <section id="evidence" aria-labelledby="evidence-title">
+        <h2 id="evidence-title">验证范围</h2>
+        <ul>
+          <li><strong>本次核查。</strong>本机 App 的健康与就绪接口均返回 HTTP 200，Scanner 确认运行 Trivy 0.74.0，Java Checker 探针返回 <code>asm-cha-v1</code> 与 Java 8/11/17/21。当前工作区前端 45 个测试文件、237 项测试及 TypeScript 类型检查通过。Linux 容器中六个相关 Go 包的常规测试通过，并在宿主机复跑了清单、归档、评估包的样例测试。另用 Scanner 镜像离线校验三份 CycloneDX XML 和两份 SWID XML，结果全部通过。对 CycloneDX 1.6 JSON 样例离线匹配得到预期的 1 条漏洞。</li>
+          <li><strong>已有端到端证据。</strong>2026-11-17 的离线验收在 MySQL 8.0.46 和 9.7.1 环境各记录 22 组通过。样例覆盖三种清单标准、SWID 集合，以及普通 JAR、Boot JAR、WAR 的可达、不可达和反射未知场景，并覆盖自动忽略、人工恢复、过期重评和报告导出。<a href="../sca-implementation-progress.md">实施与验收记录</a></li>
+          <li><strong>适用范围。</strong>本报告以工作区源码、测试、历史验收记录和本机运行探针为依据。页面路径以当前工作区实现为准。本次未登录业务界面、未向现有运行环境写入任务，未重跑依赖独立 MySQL 的集成测试，也未核查客户生产部署或私有样本。</li>
+        </ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

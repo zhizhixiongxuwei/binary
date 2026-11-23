@@ -53,16 +53,24 @@ final class CheckController {
         try { applied = RuleCatalog.selection(request.ruleIds(), request.catalogVersion()); }
         catch (IllegalArgumentException failure) { throw new InvalidRequest(); }
         var findings = new ArrayList<Models.Finding>();
+        var diagnostics = new ArrayList<String>();
+        var enabled = Set.copyOf(applied);
         for (Models.SourceFile file : request.files()) {
             validatePath(file.path());
-            findings.addAll(analyzer.analyze(file, Set.copyOf(applied)));
+            var analysis = analyzer.analyzeWithCoverage(file, enabled);
+            findings.addAll(analysis.findings());
+            if (!analysis.complete() && diagnostics.size() < 999) {
+                diagnostics.add(file.path() + ": native security analysis skipped an unsupported or oversized function");
+            }
             // 大项目达到上限时返回 partial，而不是继续占用内存或让整个批次失败。
             if (findings.size() > 10_000) {
+                diagnostics.add("finding limit reached");
                 return new Models.CheckResponse("checker-v1", request.projectId(), "partial",
-                    findings.subList(0, 10_000), List.of("finding limit reached"), RuleCatalog.VERSION, applied);
+                    findings.subList(0, 10_000), diagnostics, RuleCatalog.VERSION, applied);
             }
         }
-        return new Models.CheckResponse("checker-v1", request.projectId(), "complete", findings, List.of(), RuleCatalog.VERSION, applied);
+        return new Models.CheckResponse("checker-v1", request.projectId(), diagnostics.isEmpty() ? "complete" : "partial",
+            findings, diagnostics, RuleCatalog.VERSION, applied);
     }
 
     @GetMapping("/v1/rules")

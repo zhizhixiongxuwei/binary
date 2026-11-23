@@ -10,8 +10,13 @@ export function validateRuleSelection(catalog: AnalysisRuleCatalog | null, input
   const selection = normalizeRuleSelection(input)
   if (!catalog || !catalog.available || catalog.freshness !== 'fresh' || !selection
     || selection.catalog_version !== catalog.catalogVersion) return null
-  const known = new Set(catalog.rules.map((rule) => rule.id))
-  return selection.rule_ids.every((id) => known.has(id)) ? selection : null
+  const known = new Map(catalog.rules.map((rule) => [rule.id, rule]))
+  if (!selection.rule_ids.every((id) => known.has(id))) return null
+  const rule_ids = selection.rule_ids.filter((id) => {
+    const category = known.get(id)?.category
+    return !category || category === 'code_defect'
+  })
+  return rule_ids.length ? { ...selection, rule_ids } : null
 }
 
 export function ruleMatches(rule: AnalysisRuleDefinition, keyword: string, cwe: string): boolean {

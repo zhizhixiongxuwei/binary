@@ -33,6 +33,31 @@ describe('one-run rule selection dialog', () => {
     expect(html.match(/<button[^>]*data-confirm="analysis-rules"[^>]*>/)?.[0]).not.toContain('disabled')
   })
 
+  it('shows the fixed security groups without checkboxes and requires an ordinary rule', async () => {
+    const example = testRuleCatalog.rules[0]!
+    const catalog: AnalysisRuleCatalog = {
+      ...testRuleCatalog,
+      rules: [
+        { ...example, category: 'code_defect' },
+        { ...example, id: 'native-suspicious', name: '可疑行为', category: 'malicious_code' },
+        { ...example, id: 'native-secret', name: '固定凭据', category: 'sensitive_information' },
+        { ...example, id: 'native-config', name: '配置检查', category: 'configuration_security' },
+      ],
+    }
+    const html = await renderDialog({ catalog })
+    expect(html.match(/type="checkbox"/g)).toHaveLength(1)
+    for (const title of ['恶意代码', '敏感信息', '配置安全']) expect(html).toContain(title)
+    expect(html.match(/固定执行/g)).toHaveLength(3)
+    const scope = effectScope()
+    scopes.push(scope)
+    const state = scope.run(() => useRuleSelectionState({ open: () => true, catalog: () => catalog, blocked: () => false }))!
+    state.clearSelection()
+    state.toggle('native-config')
+    expect(state.confirmation()).toBeNull()
+    state.selectAll()
+    expect(state.confirmation()?.rule_ids).toEqual([example.id])
+  })
+
   it.each([
     { loading: true }, { pending: true }, { errorMessage: '目录加载失败' }, { stale: true },
     { catalog: { ...testRuleCatalog, freshness: 'stale' } },

@@ -6,14 +6,33 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
+const (
+	CodeDefect            = "code_defect"
+	MaliciousCode         = "malicious_code"
+	SensitiveInformation  = "sensitive_information"
+	ConfigurationSecurity = "configuration_security"
+)
+
+func validCategory(value string) bool {
+	switch value {
+	case CodeDefect, MaliciousCode, SensitiveInformation, ConfigurationSecurity:
+		return true
+	default:
+		return false
+	}
+}
+
 type Rule struct {
+	Category       string   `json:"category,omitempty"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Description    string   `json:"description"`
@@ -36,13 +55,14 @@ type Observation struct {
 	Catalog  *Catalog `json:"catalog"`
 }
 type Selection struct {
-	CatalogVersion string   `json:"catalog_version"`
-	EnabledRuleIDs []string `json:"enabled_rule_ids"`
-	TotalRules     int      `json:"total_rules"`
-	EnabledCount   int      `json:"enabled_count"`
-	Mode           string   `json:"mode"`
-	Engine         string   `json:"engine"`
-	Language       string   `json:"language"`
+	Categories     map[string]string `json:"categories,omitempty"`
+	CatalogVersion string            `json:"catalog_version"`
+	EnabledRuleIDs []string          `json:"enabled_rule_ids"`
+	TotalRules     int               `json:"total_rules"`
+	EnabledCount   int               `json:"enabled_count"`
+	Mode           string            `json:"mode"`
+	Engine         string            `json:"engine"`
+	Language       string            `json:"language"`
 }
 
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
@@ -56,8 +76,12 @@ func (c Catalog) Validate(language string) error {
 		return ErrUnavailable
 	}
 	seen := map[string]bool{}
+	categorized := c.Rules[0].Category != ""
 	for _, rule := range c.Rules {
 		if !idPattern.MatchString(rule.ID) || seen[rule.ID] || rule.Language != language || strings.TrimSpace(rule.Name) == "" {
+			return ErrUnavailable
+		}
+		if (rule.Category != "") != categorized || categorized && (language == "python" || !validCategory(rule.Category)) {
 			return ErrUnavailable
 		}
 		seen[rule.ID] = true
@@ -99,26 +123,73 @@ func Select(c Catalog, ids []string, version string, all bool) (*Selection, erro
 	if err != nil {
 		return nil, err
 	}
-	known := map[string]bool{}
+	known := make(map[string]string, len(c.Rules))
 	for _, rule := range c.Rules {
-		known[rule.ID] = true
+		known[rule.ID] = rule.Category
 	}
+	var categories map[string]string
+	if c.Rules[0].Category != "" {
+		categories = make(map[string]string)
+	}
+	hasDefect := false
 	for _, id := range normalized {
-		if !known[id] {
+		category, exists := known[id]
+		if !exists {
 			return nil, ErrSelection
 		}
+		hasDefect = hasDefect || category == CodeDefect
+		if categories != nil {
+			categories[id] = category
+		}
+	}
+	if categories != nil {
+		if !hasDefect {
+			return nil, ErrSelection
+		}
+		for id, category := range known {
+			if _, exists := categories[id]; !exists && category != CodeDefect {
+				normalized = append(normalized, id)
+				categories[id] = category
+			}
+		}
+		sort.Strings(normalized)
 	}
 	mode := "custom"
 	if len(normalized) == len(c.Rules) {
 		mode = "all"
 	}
-	return &Selection{CatalogVersion: c.CatalogVersion, EnabledRuleIDs: normalized, EnabledCount: len(normalized), TotalRules: len(c.Rules), Mode: mode, Engine: c.Language + "-checker", Language: c.Language}, nil
+	return &Selection{Categories: categories, CatalogVersion: c.CatalogVersion, EnabledRuleIDs: normalized, EnabledCount: len(normalized), TotalRules: len(c.Rules), Mode: mode, Engine: c.Language + "-checker", Language: c.Language}, nil
 }
+
+// MatchesRequest compares selections on retry without consulting a newer catalog.
+func (s Selection) MatchesRequest(ids []string) bool {
+	if s.Categories == nil {
+		return slices.Equal(s.EnabledRuleIDs, ids)
+	}
+	ordinary := make([]string, 0, len(ids))
+	for _, id := range ids {
+		category, exists := s.Categories[id]
+		if !exists {
+			return false
+		}
+		if category == CodeDefect {
+			ordinary = append(ordinary, id)
+		}
+	}
+	expected := make([]string, 0, len(s.EnabledRuleIDs))
+	for _, id := range s.EnabledRuleIDs {
+		if s.Categories[id] == CodeDefect {
+			expected = append(expected, id)
+		}
+	}
+	return slices.Equal(ordinary, expected)
+}
+
 func Same(a, b *Selection) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	if a.CatalogVersion != b.CatalogVersion || a.Language != b.Language || a.Engine != b.Engine || a.TotalRules != b.TotalRules || len(a.EnabledRuleIDs) != len(b.EnabledRuleIDs) {
+	if !maps.Equal(a.Categories, b.Categories) || a.CatalogVersion != b.CatalogVersion || a.Language != b.Language || a.Engine != b.Engine || a.TotalRules != b.TotalRules || len(a.EnabledRuleIDs) != len(b.EnabledRuleIDs) {
 		return false
 	}
 	for i := range a.EnabledRuleIDs {
@@ -145,6 +216,21 @@ func FromRequest(body []byte) (*Selection, error) {
 	ids, err := Normalize(s.EnabledRuleIDs)
 	if err != nil || !versionPattern.MatchString(s.CatalogVersion) || s.TotalRules < len(ids) || s.TotalRules > 1000 || s.EnabledCount != len(ids) || s.Engine != s.Language+"-checker" || (s.Language != "c" && s.Language != "java" && s.Language != "python") || (s.Mode != "all" && s.Mode != "custom") || ((s.Mode == "all") != (len(ids) == s.TotalRules)) {
 		return nil, ErrSelection
+	}
+	if s.Categories != nil {
+		if len(s.Categories) != len(ids) || s.Language == "python" {
+			return nil, ErrSelection
+		}
+		hasDefect := false
+		for _, id := range ids {
+			if !validCategory(s.Categories[id]) {
+				return nil, ErrSelection
+			}
+			hasDefect = hasDefect || s.Categories[id] == CodeDefect
+		}
+		if !hasDefect {
+			return nil, ErrSelection
+		}
 	}
 	s.EnabledRuleIDs = ids
 	return s, nil

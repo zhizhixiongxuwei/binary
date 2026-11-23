@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BinaryScan Java 可达性双引擎验收</title>
+  <style>
+    :root{background:#f2f6f4;color:#17312a;font:16px/1.7 "Microsoft YaHei UI","PingFang SC",sans-serif}
+    body{margin:0}
+    header{background:#143b33;color:#f7fffc;padding:36px 0;border-bottom:4px solid #83beaa}
+    .wrap{width:min(1010px,calc(100% - 32px));margin-inline:auto}
+    h1{font-size:clamp(1.7rem,4vw,2.65rem);line-height:1.2;margin:.25em 0 .35em}
+    header p{color:#d5ebe1;margin:0}
+    main{padding:18px 0 35px}
+    section{background:white;border:1px solid #d8e4dd;border-radius:12px;padding:22px;margin-bottom:13px}
+    h2{font-size:1.28rem;margin:0 0 .45rem}
+    a{color:#06665a;text-underline-offset:2px}
+    code{background:#eef5f1;padding:.1em .26em;overflow-wrap:anywhere}
+    p{margin:.5em 0}
+    .table{overflow-x:auto;margin:.7em 0}
+    table{width:100%;min-width:610px;border-collapse:collapse}
+    th,td{text-align:left;vertical-align:top;padding:9px 11px;border-bottom:1px solid #d8e4dd}
+    thead{background:#e8f2ed}
+    .note{border-left:3px solid #33836d;background:#edf7f2;padding:9px 12px;margin-top:13px}
+    .links a{margin-right:10px}
+    @media print{header,section{background:white;color:#111}header p{color:#222}.wrap{width:100%}table{min-width:0}.table{overflow:visible}}
+  </style>
+</head>
+<body>
+  <header><div class="wrap">
+    <p>BinaryScan · 2026 年 11 月 20 日</p>
+    <h1>Java 可达性双引擎验收</h1>
+    <p>ASM-CHA 与 SootUp-CHA 3.0.1 在相同扫描结果、归档视图和规则包上的对照。</p>
+  </div></header>
+  <main class="wrap">
+    <section>
+      <h2>对照结果</h2>
+      <p>18 个验收场景通过，其中 3 个修复版本未命中对应 CVE。其余场景共完成 21 次双引擎运行，合计比较 38 条漏洞实例结果，<strong>可达性状态差异为 0</strong>。SootUp 在这组样例上耗时和内存占用更高，常规分析的默认引擎保留为 ASM-CHA。</p>
+      <div class="table" tabindex="0" role="region" aria-label="引擎耗时和内存对照">
+        <table>
+          <thead><tr><th scope="col">引擎</th><th scope="col">运行数</th><th scope="col">P50</th><th scope="col">P95</th><th scope="col">最高采样 RSS</th><th scope="col">失败 / 超时</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">ASM-CHA</th><td>21</td><td>1.996 秒</td><td>4.259 秒</td><td>252.8 MiB</td><td>0 / 0</td></tr>
+            <tr><th scope="row">SootUp-CHA</th><td>21</td><td>2.982 秒</td><td>9.159 秒</td><td>400.5 MiB</td><td>0 / 0</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">耗时包含子 JVM 启动、归档视图、调用图与证据序列化。SootUp 还执行遗漏调用边的保守审核。RSS 来自 Linux 采样，数据代表本机样例，不足以推断客户大归档的性能。</p>
+      <p class="links"><a href="../../.cache/sca/acceptance-impact-comparison.json">原始对照结果 JSON</a><a href="../java-impact-v1.md">协议与运行边界</a></p>
+    </section>
+    <section>
+      <h2>方法签名级规则</h2>
+      <div class="table" tabindex="0" role="region" aria-label="方法级规则验收">
+        <table>
+          <thead><tr><th scope="col">组件与 CVE</th><th scope="col">实际归档布局</th><th scope="col">命中路径</th><th scope="col">未调用目标</th><th scope="col">修复版本</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Commons FileUpload · CVE-2023-24998</th><td>WAR</td><td>两引擎可达</td><td>未知</td><td>1.6.0 未命中</td></tr>
+            <tr><th scope="row">Commons Compress · CVE-2024-25710</th><td>普通 JAR</td><td>两引擎可达</td><td>未知</td><td>1.26.0 未命中</td></tr>
+            <tr><th scope="row">Apache POI OOXML · CVE-2025-31672</th><td>Spring Boot JAR 布局</td><td>两引擎可达</td><td>未知</td><td>5.4.0 未命中</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>目标按声明类、方法名、JVM 描述符和归档实例核对。规则基于已核验的公共 API 方法签名，证据用于漏洞分流。三条新规则的目标覆盖尚不足以自动排除漏洞。POI 官方 JAR 缺少 Maven 属性文件，库存解析使用厂商 Manifest 与模块类标识交叉核对。</p>
+      <p>补充测试验证同名重载、组件归档实例绑定、缺失目标和 Java 8、11、17、21 的 Multi-Release 字节码选择。原 Commons Text 类前缀规则在普通 JAR、Boot JAR 和 WAR 中继续区分可达、模型内不可达与反射未知。</p>
+    </section>
+    <section>
+      <h2>页面和处置隔离</h2>
+      <p>进入 Java 组件漏洞分析任务的「检测结果 → 漏洞分析 → 漏洞与可达性」，选择目标环境后可运行双引擎对照。摘要、历史记录和证据抽屉按同一扫描运行、库存和环境版本定位。</p>
+      <p>对照任务入队和发布均不更新常规评估、处置状态或处置版本。隔离环境回归覆盖此前 22 组场景，包括人工恢复、到期重评、自动忽略和 JSON、HTML、DOCX 报告导出。</p>
+      <p class="links"><a href="../../.cache/sca/acceptance-impact-regression.json">原流程回归 JSON</a></p>
+    </section>
+    <section>
+      <h2>离线交付</h2>
+      <p>升级镜像包包含 <code>binaryscan/app:impact-compare-20261120</code>、<code>binaryscan/scanner:impact-compare-20261120</code> 和 <code>binaryscan/java-checker:impact-compare-20261120</code>，供已有 BinaryScan Compose 部署使用。迁移 19 随 App 启动应用。验收使用 MySQL 8.0.46，分析服务运行在 Docker 内部网络。</p>
+      <p>校验 SHA-256 后用 <code>docker image load</code> 导入升级包。部署时将同一套 Compose 配置中的 <code>APP_IMAGE</code>、<code>SCANNER_IMAGE</code> 和 <code>JAVA_CHECKER_IMAGE</code> 一并指向上面三个标签。</p>
+      <p>Scanner 继续使用 2026-10-23 的 Trivy 快照作为对照基线。验收实例单独运行在 <code>127.0.0.1:18086</code>，原有部署没有参与验收。</p>
+      <p class="links"><a href="../../.cache/impact-comparison/binaryscan-impact-comparison-images.tar">离线升级镜像包</a><a href="../../.cache/impact-comparison/binaryscan-impact-comparison-images.tar.sha256">SHA-256 校验文件</a></p>
+    </section>
+  </main>
+</body>
+</html>

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -51,6 +52,7 @@ func Inventory(ctx context.Context, filename, logicalPath string) (sbom.Document
 		}
 		seen := map[string]bool{}
 		coordinates := []map[string]string{}
+		var manifest []byte
 		nested := []*zip.File{}
 		classes := 0
 		for _, f := range z.File {
@@ -97,6 +99,7 @@ func Inventory(ctx context.Context, filename, logicalPath string) (sbom.Document
 				if e != nil {
 					return e
 				}
+				manifest = b
 				if strings.Contains(string(b), "Class-Path:") {
 					d.Diagnostics = append(d.Diagnostics, sbom.Diagnostic{Code: "EXTERNAL_CLASSPATH_UNVERIFIED", Message: "Manifest class path is not followed; external dependencies require an explicit environment", Ref: location})
 				}
@@ -111,6 +114,10 @@ func Inventory(ctx context.Context, filename, logicalPath string) (sbom.Document
 			c.PURL = sbom.MavenPURL(c.Group, c.Name, c.Version)
 		} else if len(coordinates) > 1 {
 			d.Diagnostics = append(d.Diagnostics, sbom.Diagnostic{Code: "AMBIGUOUS_SHADED_IDENTITY", Message: "Multiple Maven coordinates in one archive; exact component identity is not inferred", Ref: location})
+		} else if version := poiOOXMLVersion(manifest, seen); version != "" {
+			c.Name, c.Group, c.Version = "poi-ooxml", "org.apache.poi", version
+			c.PURL = sbom.MavenPURL(c.Group, c.Name, c.Version)
+			c.References = append(c.References, sbom.Reference{Type: "jar-manifest-module", Value: "org.apache.poi.ooxml"})
 		}
 		if classes > 0 || len(nested) == 0 {
 			d.Components = append(d.Components, c)
@@ -137,6 +144,39 @@ func Inventory(ctx context.Context, filename, logicalPath string) (sbom.Document
 	e = sbom.Finalize(&d)
 	return d, e
 }
+
+var poiReleaseVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9]+)*$`)
+
+// POI's Gradle-published OOXML jar omits Maven properties. Match its main
+// manifest and a class belonging to this module, independently of its filename.
+func poiOOXMLVersion(body []byte, entries map[string]bool) string {
+	if !entries["org/apache/poi/openxml4j/opc/OPCPackage.class"] {
+		return ""
+	}
+	attributes := map[string]string{}
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			break
+		}
+		name, value, ok := strings.Cut(line, ": ")
+		if ok {
+			key := strings.ToLower(name)
+			if _, duplicate := attributes[key]; duplicate {
+				return ""
+			}
+			attributes[key] = value
+		}
+	}
+	version := attributes["implementation-version"]
+	if attributes["automatic-module-name"] == "org.apache.poi.ooxml" &&
+		attributes["implementation-title"] == "Apache POI" &&
+		attributes["implementation-vendor"] == "org.apache.poi" && poiReleaseVersion.MatchString(version) {
+		return version
+	}
+	return ""
+}
+
 func readInventoryEntry(f *zip.File, limit int64) ([]byte, error) {
 	if f.UncompressedSize64 > uint64(limit) {
 		return nil, fmt.Errorf("JAVA_ENTRY_SIZE_LIMIT")

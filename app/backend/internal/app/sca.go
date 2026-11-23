@@ -94,7 +94,13 @@ func (s *taskService) scaInventories(c *gin.Context) {
 		items[i].Document.Components = nil
 		items[i].Document.Dependencies = nil
 	}
-	rows, e := s.db.QueryContext(c, `SELECT id,kind,status,COALESCE(result_quality,''),COALESCE(error_message,''),COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request,'$.inventoryId')),'') FROM runs WHERE task_id=? AND kind IN ('sbom_parse','sca_scan','impact_analysis') ORDER BY created_at DESC,id DESC LIMIT 100`, c.Param("taskID"))
+	rows, e := s.db.QueryContext(c, `SELECT id,kind,status,COALESCE(result_quality,''),COALESCE(error_message,''),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request,'$.inventoryId')),''),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request,'$.scaRunId')),''),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request,'$.environmentVersionId')),''),
+		COALESCE(JSON_UNQUOTE(JSON_EXTRACT(request,'$.comparison')),'false')='true'
+		FROM runs WHERE task_id=? AND kind IN ('sbom_parse','sca_scan','impact_analysis')
+		ORDER BY created_at DESC,id DESC LIMIT 100`, c.Param("taskID"))
 	if e != nil {
 		s.scaError(c, e)
 		return
@@ -102,12 +108,16 @@ func (s *taskService) scaInventories(c *gin.Context) {
 	defer rows.Close()
 	runs := []gin.H{}
 	for rows.Next() {
-		var id, kind, status, quality, message, inventory string
-		if e = rows.Scan(&id, &kind, &status, &quality, &message, &inventory); e != nil {
+		var id, kind, status, quality, message, inventory, scaRun, environmentVersion string
+		var comparison bool
+		if e = rows.Scan(&id, &kind, &status, &quality, &message, &inventory, &scaRun, &environmentVersion, &comparison); e != nil {
 			s.scaError(c, e)
 			return
 		}
-		runs = append(runs, gin.H{"id": id, "kind": kind, "status": status, "quality": quality, "error": message, "inventoryId": inventory})
+		runs = append(runs, gin.H{
+			"id": id, "kind": kind, "status": status, "quality": quality, "error": message,
+			"inventoryId": inventory, "scaRunId": scaRun, "environmentVersionId": environmentVersion, "comparison": comparison,
+		})
 	}
 	if e = rows.Err(); e != nil {
 		s.scaError(c, e)

@@ -28,6 +28,7 @@ function target(
 export function cFindingSourceTarget(
   finding: CAnalysisFinding,
 ): SourceNavigationTarget | undefined {
+  if (finding.location_kind === 'configuration' && !finding.source_file_id) return undefined
   return target(
     finding.source_project_id || finding.function.result_id,
     finding.source_file_id,
@@ -51,6 +52,7 @@ export function fileFindingSourceTarget(
 export function javaFindingSourceTarget(
   finding: JavaAnalysisFinding,
 ): SourceNavigationTarget | undefined {
+  if (finding.location_kind === 'configuration' && !finding.source_file_id) return undefined
   if (finding.location) return fileFindingSourceTarget(finding)
   const location = finding.decompiled_location
   if (!location) return undefined

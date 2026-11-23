@@ -89,7 +89,7 @@ func createJavaProject(ctx context.Context, client *http.Client, checkerURL stri
 	request := checkerRequest{Version: "checker-v1", ProjectID: project.id, Language: "java"}
 	if project.selection != nil {
 		request.CatalogVersion = project.selection.CatalogVersion
-		request.RuleIDs = project.selection.EnabledRuleIDs
+		request.RuleIDs = checkerSourceRuleIDs(project.selection)
 	} else {
 		// Legacy runs omitted a selection. Resolve and pin the current full
 		// registry before the first source byte crosses the checker boundary.
@@ -102,7 +102,7 @@ func createJavaProject(ctx context.Context, client *http.Client, checkerURL stri
 			return nil, err
 		}
 		request.CatalogVersion = selection.CatalogVersion
-		request.RuleIDs = selection.EnabledRuleIDs
+		request.RuleIDs = checkerSourceRuleIDs(selection)
 	}
 	payload := struct {
 		Version          string            `json:"version"`
@@ -456,6 +456,11 @@ func (e *Executor) detectJavaFrameworks(ctx context.Context, project checkerProj
 	if !input.blobID.Valid || !input.storageKey.Valid || !input.sizeBytes.Valid || input.blobID.String != manifest.InputBlobID ||
 		len(input.sha256) != 32 || !strings.EqualFold(hex.EncodeToString(input.sha256), manifest.InputSHA256) {
 		return frameworks.Snapshot{}, fmt.Errorf("original binary identity does not match the source manifest")
+	}
+	if input.detectedFormat.String == "apk" || input.detectedFormat.String == "dex" {
+		// JADX output has no JVM dependency classpath. Applicable text
+		// resources are checked separately against the pinned APK.
+		return frameworks.Empty(manifest.InputSHA256), nil
 	}
 	filename, err := e.blobPath(input.storageKey.String)
 	if err != nil {

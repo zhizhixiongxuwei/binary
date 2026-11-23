@@ -4,17 +4,42 @@ import { toTaskExecutionLogEntry, type TaskExecutionLogEntry } from '@/component
 import { deriveTaskStageProgress } from './taskStages'
 
 const task = { status: 'running' as const, current_stage: 'SCAN', progress: 0, progress_indeterminate: true, input_type: 'jar', analysis_mode: 'binary' }
-function entry(type: string, phase: string, current: number, total: number, run = 'run-1', sequence = 1): TaskExecutionLogEntry {
+function entry(type: string, phase: string, current: number, total: number, run = 'run-1', sequence = 1, analyzer = type.startsWith('decompile') ? 'vineflower' : 'java-checker'): TaskExecutionLogEntry {
   const message: TaskEventMessage = {
     id: String(sequence), event: type,
     data: { sequence, type, stage: 'SCAN', progress: null, progress_indeterminate: total === 0,
       severity: 'info', message: 'Internal diagnostic must not be displayed', created_at: '2026-11-16T01:00:00Z',
-      payload: { analyzer: type.startsWith('decompile') ? 'vineflower' : 'java-checker', phase, current, total, unit: 'files', elapsed_seconds: 15, run_id: run } },
+      payload: { analyzer, phase, current, total, unit: 'files', elapsed_seconds: 15, run_id: run } },
   }
   return toTaskExecutionLogEntry(message)!
 }
 
 describe('analyzer stage progress', () => {
+  it('keeps SBOM parsing separate from completion of the vulnerability scan', () => {
+    const source = { ...task, analysis_mode: 'sbom', execution_status: 'SCANNING' as const }
+    const parse = entry('analysis.completed', 'completed', 1, 1, 'run-1', 1, 'sca')
+    const active = deriveTaskStageProgress(source, [parse])
+    expect(active.progress).toBeLessThan(100)
+    expect(active.stages.find((stage) => stage.id === 'scanning')?.state).toBe('current')
+    expect(active.stages.some((stage) => stage.id === 'analyzing')).toBe(false)
+    const complete = deriveTaskStageProgress({ ...source, execution_status: 'SCAN_COMPLETED' }, [parse])
+    expect(complete.progress).toBe(100)
+    expect(complete.outcome).toBe('succeeded')
+  })
+
+  it('preserves the impact analysis stage when its terminal event arrives before the task refresh', () => {
+    const source = { ...task, analysis_mode: 'java_sca', execution_status: 'SCANNING' as const }
+    const events = [
+      entry('analysis.progress', 'impact-code', 0, 2, 'run-1', 1, 'sca'),
+      entry('analysis.completed', 'completed', 1, 1, 'run-1', 2, 'sca'),
+    ]
+    const active = deriveTaskStageProgress(source, events)
+    expect(active.stages.find((stage) => stage.id === 'analyzing')?.state).toBe('current')
+    const complete = deriveTaskStageProgress({ ...source, execution_status: 'SCAN_PARTIAL' }, events)
+    expect(complete.progress).toBe(100)
+    expect(complete.summary).toContain('部分')
+  })
+
   it('uses source file counters and follows a source run after decompilation', () => {
     const model = deriveTaskStageProgress(task, [entry('decompile.completed', 'completed', 100, 100), entry('analysis.progress', 'analyzing', 50, 100, 'run-2', 2)])
     expect(model.workflow).toBe('source-analysis')

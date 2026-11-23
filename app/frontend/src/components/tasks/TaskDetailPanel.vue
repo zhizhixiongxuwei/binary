@@ -281,6 +281,10 @@ const isCreator = computed(
 const taskEventsEnabled = computed(
   () => !isDemoMode && !loading.value && task.value?.id === props.taskId,
 )
+const scaTask = computed(() => task.value?.analysis_mode === 'sbom' || task.value?.analysis_mode === 'java_sca')
+const scaScanComplete = computed(() =>
+  task.value?.execution_status === 'SCAN_COMPLETED' || task.value?.execution_status === 'SCAN_PARTIAL',
+)
 const deferredResultStates = computed<TaskResultStates>(() => {
   if (!isDemoMode) {
     return {
@@ -372,6 +376,7 @@ const resultCommands = computed<TaskResultCommandStates>(() =>
 let loadGeneration = 0
 let eventRefreshGeneration = 0
 let eventRefreshTimer: ReturnType<typeof globalThis.setTimeout> | null = null
+let activeEventRefresh: number | null = null
 
 const eventStatuses = new Set<TaskDetail['status']>([
   'UPLOADING',
@@ -503,6 +508,7 @@ async function refreshTaskFromEvent(
   loadVersion: number,
   refreshVersion: number,
 ): Promise<void> {
+  activeEventRefresh = refreshVersion
   try {
     const refreshedTask = await api.getTask(taskId)
     if (
@@ -524,6 +530,8 @@ async function refreshTaskFromEvent(
     }
     eventRefreshError.value =
       error instanceof ApiError ? error.message : '任务详情自动刷新失败'
+  } finally {
+    if (activeEventRefresh === refreshVersion) activeEventRefresh = null
   }
 }
 
@@ -533,7 +541,7 @@ function scheduleEventRefresh(): void {
   clearEventRefreshTimer()
   const taskId = props.taskId
   const loadVersion = loadGeneration
-  const refreshVersion = eventRefreshGeneration
+  const refreshVersion = ++eventRefreshGeneration
   eventRefreshTimer = globalThis.setTimeout(() => {
     eventRefreshTimer = null
     void refreshTaskFromEvent(taskId, loadVersion, refreshVersion)
@@ -558,16 +566,13 @@ function handleTaskEvent(message: TaskEventMessage): void {
   } else if (logEntry && message.data.type.startsWith('python_analysis.')) {
     void nextTick(() => livePythonAnalysisResult.value?.refresh())
   }
-  if (
-    !message.data.type.startsWith('task.') &&
-    !message.event.startsWith('task.')
-  ) {
-    return
+  const taskEvent = message.data.type.startsWith('task.') || message.event.startsWith('task.')
+  if (taskEvent) mergeTaskEvent(message)
+  // SCA completion updates the derived execution status through the run. It
+  // does not emit a task.status_changed event for the original upload.
+  if (taskEvent || (scaTask.value && logEntry?.analyzer === 'sca')) {
+    scheduleEventRefresh()
   }
-
-  eventRefreshGeneration += 1
-  mergeTaskEvent(message)
-  scheduleEventRefresh()
 }
 
 const taskEvents = useTaskEvents({
@@ -584,6 +589,17 @@ const taskEventStatusLabel = computed(() => {
 })
 const taskEventStatusTitle = computed(
   () => eventRefreshError.value || taskEvents.errorMessage.value || taskEventStatusLabel.value,
+)
+watch(
+  () => taskEventsEnabled.value && scaTask.value
+    && ['PREPARING', 'SCAN_QUEUED', 'SCANNING'].includes(task.value?.execution_status ?? ''),
+  (active, _, onCleanup) => {
+    if (!active) return
+    const timer = globalThis.setInterval(() => {
+      if (eventRefreshTimer === null && activeEventRefresh === null) scheduleEventRefresh()
+    }, 5_000)
+    onCleanup(() => globalThis.clearInterval(timer))
+  },
 )
 
 function routeQueryString(value: unknown): string {
@@ -704,6 +720,7 @@ async function load(): Promise<void> {
   const generation = ++loadGeneration
   eventRefreshGeneration += 1
   clearEventRefreshTimer()
+  activeEventRefresh = null
   const taskId = props.taskId
   loading.value = true
   errorMessage.value = ''
@@ -733,6 +750,10 @@ async function load(): Promise<void> {
     const loadedTask = await api.getTask(taskId)
     if (generation !== loadGeneration || taskId !== props.taskId) return
     task.value = loadedTask
+    if (scaTask.value && !routeSourceTarget) {
+      activeResultTab.value = 'vulnerabilities'
+      if (scaScanComplete.value) activeDetailTab.value = 'results'
+    }
   } catch (error) {
     if (generation !== loadGeneration || taskId !== props.taskId) return
     errorMessage.value = error instanceof ApiError ? error.message : '任务详情读取失败'
@@ -998,7 +1019,11 @@ function handleReportState(state: TaskResultState): void {
 
     <TaskDetailTabs v-model:active-tab="activeDetailTab">
       <template #progress>
-        <TaskStageProgress :task="task" :entries="executionLogEntries" />
+        <TaskStageProgress :task="task" :entries="executionLogEntries">
+          <template v-if="scaTask && scaScanComplete" #actions>
+            <el-button type="primary" @click="openVulnerabilityResults">查看分析结果</el-button>
+          </template>
+        </TaskStageProgress>
 
         <section v-if="task.error_message" class="error-band">
           <ShieldAlert :size="18" />
@@ -1036,7 +1061,7 @@ function handleReportState(state: TaskResultState): void {
         </section>
 
         <TaskResultTabs
-          :sca="task.analysis_mode === 'sbom' || task.analysis_mode === 'java_sca'"
+          :sca="scaTask"
           v-model:active-tab="activeResultTab"
           :task-id="task.id"
           :mode="isDemoMode ? 'preview' : 'live'"
@@ -1123,11 +1148,13 @@ function handleReportState(state: TaskResultState): void {
             />
             <ScaWorkspace
               v-else-if="task.analysis_mode === 'sbom' || task.analysis_mode === 'java_sca'"
+              :key="task.id"
               :task-id="task.id"
               :mode="task.analysis_mode"
               :input-type="task.input_type"
               :user-role="session.user?.role ?? null"
               @state-change="handleVulnerabilityState"
+              @run-queued="scheduleEventRefresh"
             />
             <LiveVulnerabilityResult
               v-else

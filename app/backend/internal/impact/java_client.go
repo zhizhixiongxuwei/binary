@@ -21,13 +21,15 @@ type Input struct {
 	Filename    string `json:"-"`
 }
 type Target struct {
-	OccurrenceID  string   `json:"occurrenceId"`
-	ComponentPath string   `json:"componentPath"`
-	RuleID        string   `json:"ruleId"`
-	Prefixes      []string `json:"prefixes"`
+	OccurrenceID  string         `json:"occurrenceId"`
+	ComponentPath string         `json:"componentPath"`
+	RuleID        string         `json:"ruleId"`
+	Prefixes      []string       `json:"prefixes,omitempty"`
+	Methods       []MethodTarget `json:"methods,omitempty"`
 }
 type JavaRequest struct {
 	Schema          string   `json:"schemaVersion"`
+	Engine          string   `json:"engine,omitempty"`
 	InputSHA256     string   `json:"inputSha256"`
 	JavaRelease     int      `json:"javaRelease"`
 	ApplicationType string   `json:"applicationType"`
@@ -36,16 +38,23 @@ type JavaRequest struct {
 	Targets         []Target `json:"targets"`
 }
 type JavaResponse struct {
-	Schema      string                `json:"schemaVersion"`
-	InputSHA256 string                `json:"inputSha256"`
-	JavaRelease int                   `json:"javaRelease"`
-	ViewDigest  string                `json:"viewDigest"`
-	Results     map[string]CodeResult `json:"results"`
-	Classes     int                   `json:"classes"`
-	Methods     int                   `json:"methods"`
-	Edges       int                   `json:"edges"`
-	Diagnostics []string              `json:"diagnostics"`
+	Schema       string                `json:"schemaVersion"`
+	InputSHA256  string                `json:"inputSha256"`
+	JavaRelease  int                   `json:"javaRelease"`
+	ViewDigest   string                `json:"viewDigest"`
+	Results      map[string]CodeResult `json:"results"`
+	Classes      int                   `json:"classes"`
+	Methods      int                   `json:"methods"`
+	Edges        int                   `json:"edges"`
+	Diagnostics  []string              `json:"diagnostics"`
+	DurationMs   int64                 `json:"durationMs,omitempty"`
+	PeakRSSBytes *int64                `json:"peakRssBytes,omitempty"`
 }
+
+const (
+	ASMEngine    = "asm-cha-v1"
+	SootUpEngine = "sootup-cha-v3.0.1"
+)
 
 func CallJava(ctx context.Context, base string, request JavaRequest) (JavaResponse, error) {
 	var result JavaResponse
@@ -91,6 +100,9 @@ func CallJava(ctx context.Context, base string, request JavaRequest) (JavaRespon
 		ID string `json:"sessionId"`
 	}
 	if e = send(ctx, http.MethodPost, base, "application/json", bytes.NewReader(body), int64(len(body)), &session); e != nil {
+		if request.Schema == "java-impact-v2" && e.Error() == "JAVA_IMPACT_PROTOCOL_ERROR: 400" {
+			return result, fmt.Errorf("JAVA_IMPACT_CHECKER_UPGRADE_REQUIRED: %w", e)
+		}
 		return result, e
 	}
 	if len(session.ID) != 36 || strings.ContainsAny(session.ID, "/\\") {
@@ -115,13 +127,28 @@ func CallJava(ctx context.Context, base string, request JavaRequest) (JavaRespon
 	if e = send(ctx, http.MethodPost, base+"/"+session.ID+"/analyze", "application/json", nil, 0, &result); e != nil {
 		return result, e
 	}
-	if result.Schema != "java-impact-v1" || result.InputSHA256 != request.InputSHA256 || result.JavaRelease != request.JavaRelease {
+	if result.Schema != request.Schema || result.InputSHA256 != request.InputSHA256 || result.JavaRelease != request.JavaRelease || len(result.Results) != len(request.Targets) {
 		return result, fmt.Errorf("JAVA_IMPACT_RESULT_IDENTITY_MISMATCH")
 	}
 	for _, target := range request.Targets {
 		r, ok := result.Results[target.OccurrenceID]
 		if !ok || r.InputSHA256 != request.InputSHA256 || r.RuleID != target.RuleID || r.State != "reachable" && r.State != "not_reachable" && r.State != "unknown" {
 			return result, fmt.Errorf("JAVA_IMPACT_TARGET_IDENTITY_MISMATCH")
+		}
+		if request.Engine != "" && r.EngineVersion != request.Engine || r.ViewDigest != result.ViewDigest {
+			return result, fmt.Errorf("JAVA_IMPACT_ENGINE_OR_VIEW_MISMATCH")
+		}
+		if r.State == "reachable" && len(target.Methods) > 0 {
+			matched := false
+			for _, method := range target.Methods {
+				if r.MatchedTarget == method.Owner+"#"+method.Name+method.Descriptor {
+					matched = len(r.Path) > 0 && r.Path[len(r.Path)-1] == r.MatchedTarget
+					break
+				}
+			}
+			if !matched {
+				return result, fmt.Errorf("JAVA_IMPACT_METHOD_TARGET_MISMATCH")
+			}
 		}
 	}
 	return result, nil

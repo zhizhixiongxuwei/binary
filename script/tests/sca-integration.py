@@ -6,12 +6,14 @@ OUT=ROOT/'.cache/sca'
 RUNTIME=OUT/os.environ.get('SCA_TEST_RUNTIME','runtime')
 STORAGE=RUNTIME/'storage'
 PORT=os.environ.get('SCA_TEST_PORT','18084')
+IMAGE_TAG=os.environ.get('SCA_TEST_IMAGE_TAG','sca-20261117')
+EVIDENCE=OUT/os.environ.get('SCA_TEST_EVIDENCE','acceptance.json')
 BASE='http://127.0.0.1:'+PORT
 LABEL='binaryscan.sca-test'
 DB_CONTAINER=os.environ.get('SCA_TEST_DB_CONTAINER','binaryscan-sca-mysql')
 PREFIX=os.environ.get('SCA_TEST_PREFIX','binaryscan-sca')
 NAMES={key:PREFIX+'-'+key for key in ['app','scanner','java']}
-NETWORK='binaryscan-sca-offline'
+NETWORK=os.environ.get('SCA_TEST_NETWORK','binaryscan-sca-offline')
 def docker(args,**kw): return subprocess.run(['docker',*args],capture_output=True,check=True,**kw)
 def setup():
     OUT.mkdir(parents=True,exist_ok=True)
@@ -29,16 +31,16 @@ def setup():
         docker(['rm','-f',name])
     for name in ['blobs','uploads','projects','artifacts','reports']: (STORAGE/name).mkdir(parents=True,exist_ok=True)
     common=['--label',LABEL+'=true','--network',NETWORK,'--read-only','--tmpfs','/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777']
-    docker(['run','-d','--name',NAMES['java'],*common,'--memory','2g','binaryscan/java-checker:sca-20261117'])
+    docker(['run','-d','--name',NAMES['java'],*common,'--memory','2g','binaryscan/java-checker:'+IMAGE_TAG])
     db={'BINARY_DB_HOST':DB_CONTAINER,'BINARY_DB_PORT':'3306','BINARY_DB_NAME':'sca_test','BINARY_DB_USER':'root','BINARY_DB_PASSWORD':'sca-test-only'}
     def env(values): return [x for k,v in values.items() for x in ['-e',k+'='+v]]
     app={**db,'BINARY_ROLE':'app','BINARY_VERSION':'sca-20261117','BINARY_LISTEN_ADDR':'0.0.0.0:8080','BINARY_PUBLIC_BASE_URL':BASE,'BINARY_ALLOWED_ORIGINS':BASE+',http://localhost:18084','BINARY_INITIAL_ADMIN_USERNAME':'sca-review','BINARY_INITIAL_ADMIN_PASSWORD':'SCA-review-2026!','BINARY_STORAGE_ROOT':'/data/storage'}
     app_common=['--label',LABEL+'=true','--network','binaryscan-sca-test','--read-only','--tmpfs','/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777']
-    docker(['run','-d','--name',NAMES['app'],*app_common,'--memory','1g','-p','127.0.0.1:'+PORT+':8080','-v',str(STORAGE)+':/data/storage',*env(app),'binaryscan/app:sca-20261117'])
+    docker(['run','-d','--name',NAMES['app'],*app_common,'--memory','1g','-p','127.0.0.1:'+PORT+':8080','-v',str(STORAGE)+':/data/storage',*env(app),'binaryscan/app:'+IMAGE_TAG])
     docker(['network','connect',NETWORK,NAMES['app']])
     worker={**db,'BINARY_ROLE':'scanner','BINARY_VERSION':'sca-20261117','BINARY_BLOB_ROOT':'/data/storage/blobs','BINARY_PROJECT_ROOT':'/data/storage/projects','BINARY_ARTIFACT_ROOT':'/data/storage/artifacts','BINARY_WORK_ROOT':'/data/work','BINARY_JAVA_CHECKER_URL':'http://'+NAMES['java']+':8080','BINARY_TRIVY_PATH':'/usr/local/bin/trivy','BINARY_TRIVY_CACHE_ROOT':'/opt/trivy-cache','BINARY_JOB_POLL_MILLISECONDS':'100','BINARY_CAPABILITY_PROBE_SECONDS':'300'}
     (RUNTIME/'work').mkdir(exist_ok=True)
-    docker(['run','-d','--name',NAMES['scanner'],*common,'--memory','2g','-v',str(STORAGE)+':/data/storage','-v',str(RUNTIME/'work')+':/data/work',*env(worker),'binaryscan/scanner:sca-20261117'])
+    docker(['run','-d','--name',NAMES['scanner'],*common,'--memory','2g','-v',str(STORAGE)+':/data/storage','-v',str(RUNTIME/'work')+':/data/work',*env(worker),'binaryscan/scanner:'+IMAGE_TAG])
     for _ in range(120):
         try:
             if urllib.request.urlopen(BASE+'/readyz',timeout=2).status==200:break
@@ -60,7 +62,9 @@ def req(path,method='GET',data=None,raw=None,extra=None,expect=(200,201,202,204)
     if r.status not in expect: raise AssertionError((path,r.status,body[:2000].decode(errors='replace')))
     return json.loads(body) if body and ('json' in r.headers.get('Content-Type','')) else body
 def upload(name,mode):
-    data=(ROOT/'test-fixtures/sca'/name).read_bytes();h=hashlib.sha256(data).hexdigest()
+    fixture=ROOT/'test-fixtures/sca'/name
+    data=fixture.read_bytes();h=hashlib.sha256(data).hexdigest()
+    name=fixture.name
     u=req('/uploads','POST',{'filename':name,'size':len(data),'content_type':'application/octet-stream'});uid=u['id']
     req('/uploads/'+uid+'/parts/1','PUT',raw=data,extra={'Content-Type':'application/octet-stream','Content-Range':f'bytes 0-{len(data)-1}/{len(data)}','X-Chunk-SHA256':h})
     req('/uploads/'+uid+'/complete','POST',{'sha256':h})
@@ -124,8 +128,8 @@ def verify():
     verify_edges(result)
     network=json.loads(docker(['network','inspect',NETWORK]).stdout)[0];assert network['Internal'] is True
     result.update(status='passed',completedAt=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),analysisNetworkInternal=True,images={key:json.loads(docker(['inspect',name]).stdout)[0]['Image'] for key,name in NAMES.items()},fixturesManifestSHA256=hashlib.sha256((ROOT/'test-fixtures/sca/manifest.json').read_bytes()).hexdigest())
-    (OUT/'acceptance.json').write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
-    print('Acceptance evidence:',OUT/'acceptance.json',flush=True)
+    EVIDENCE.write_text(json.dumps(result,ensure_ascii=False,indent=2),encoding='utf-8')
+    print('Acceptance evidence:',EVIDENCE,flush=True)
 
 def verify_edges(result):
     global OPENER,CSRF

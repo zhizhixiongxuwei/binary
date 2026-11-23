@@ -16,13 +16,17 @@ import java.util.stream.Collectors;
 final class RuleCatalog {
     private RuleCatalog() {}
 
-    @JsonPropertyOrder({"cwes", "default_enabled", "description", "id", "language", "limitations", "name", "severity"})
+    @JsonPropertyOrder({"category", "cwes", "default_enabled", "description", "id", "language", "limitations", "name", "severity"})
     record Rule(String id, String name, String description, List<String> cwes, String severity,
-                String language, boolean default_enabled, List<String> limitations) {}
+                String language, boolean default_enabled, List<String> limitations, String category) {}
 
     private static Rule rule(String id, String name, String description, String cwe, String severity, String limit) {
+        return rule(id, name, description, cwe, severity, limit, "code_defect");
+    }
+
+    private static Rule rule(String id, String name, String description, String cwe, String severity, String limit, String category) {
         return new Rule(id, name, description, List.of(cwe.split(",")), severity, "c", true,
-            List.of("面向 Ghidra 伪 C 的单文件启发式检查，不提供完整 C/C++ 语义或跨函数污点分析。", limit));
+            List.of("面向 Ghidra 伪 C 的单文件启发式检查，不提供完整 C/C++ 语义或跨函数污点分析。", limit), category);
     }
 
     static final List<Rule> RULES = List.of(
@@ -40,7 +44,17 @@ final class RuleCatalog {
         rule("cwe-252-unchecked-return", "忽略关键函数返回值", "检测内存、文件、系统及线程等关键接口返回值被直接丢弃。", "CWE-252", "medium", "根据调用语句形态判断，不进行全控制流的返回值使用分析。"),
         rule("cwe-131-size-calculation", "以指针大小申请内存", "检测分配内存时对目标指针变量使用 sizeof。", "CWE-131", "high", "仅覆盖已实现的 sizeof 指针形态，不代表通用整数溢出检测。"),
         rule("cwe-327-328-weak-crypto", "弱加密或消息摘要", "检测可识别的 MD5、SHA-1、DES、RC4 等弱密码学符号。", "CWE-327,CWE-328", "medium", "同一规则可能产生两类 CWE；不能判断算法使用目的和完整参数。"),
-        rule("cwe-732-permissions", "授予其他用户写权限", "检测文件或目录权限接口中常量模式包含其他用户写位。", "CWE-732", "medium", "只分析可识别的常量权限模式，不读取系统实际 ACL。")
+        rule("cwe-732-permissions", "授予其他用户写权限", "检测文件或目录权限接口中常量模式包含其他用户写位。", "CWE-732", "medium", "只分析可识别的常量权限模式，不读取系统实际 ACL。"),
+        rule("c-suspicious-remote-execution", "可疑远控执行", "关联外部输入、特殊触发与危险执行。", "CWE-78", "high", "依赖可恢复的函数内输入、分支和调用事实；结论需复核。", "malicious_code"),
+        rule("c-hidden-authentication-bypass", "隐藏认证成功分支", "检测特殊输入绕过可见常规认证并建立认证成功。", "CWE-288", "high", "依赖可恢复的函数内输入、分支和调用事实；结论需复核。", "malicious_code"),
+        rule("c-suspicious-library-loading", "可疑动态库装载", "检测外部输入控制库路径并经特殊触发进入加载。", "CWE-426", "high", "依赖可恢复的函数内输入、分支和调用事实；结论需复核。", "malicious_code"),
+        rule("c-hardcoded-password", "硬编码密码", "检测明确的认证密码用途使用固定值。", "CWE-259", "high", "需要可定位的固定值及敏感用途；输出位置与脱敏证据。", "sensitive_information"),
+        rule("c-hardcoded-token", "硬编码令牌", "检测认证头或明确令牌用途使用固定值。", "CWE-798", "high", "需要可定位的固定值及敏感用途；输出位置与脱敏证据。", "sensitive_information"),
+        rule("c-hardcoded-connection-credentials", "硬编码连接凭据", "检测识别的连接参数或连接串使用固定凭据。", "CWE-798", "high", "需要可定位的固定值及敏感用途；输出位置与脱敏证据。", "sensitive_information"),
+        rule("c-hardcoded-key-material", "硬编码密钥", "检测固定私钥或密码学密钥参数。", "CWE-321", "high", "需要可定位的固定值及敏感用途；输出位置与脱敏证据。", "sensitive_information"),
+        rule("c-config-debug-enabled", "开启服务调试", "检测关联配置显式开启 server.debug。", "CWE-489", "medium", "按已关联的配置资源判断；生效环境需复核。", "configuration_security"),
+        rule("c-config-management-no-auth", "管理接口对外监听且无认证", "检测同一配置中管理服务开启、非回环监听且关闭认证。", "CWE-306", "high", "按已关联的配置资源判断；生效环境需复核。", "configuration_security"),
+        rule("c-config-tls-peer-verification-disabled", "关闭 TLS 证书校验", "检测关联配置显式关闭 tls.verify_peer。", "CWE-295", "high", "按已关联的配置资源判断；生效环境需复核。", "configuration_security")
     ).stream().sorted(Comparator.comparing(Rule::id)).toList();
 
     static final Set<String> IDS = RULES.stream().map(Rule::id).collect(Collectors.toUnmodifiableSet());

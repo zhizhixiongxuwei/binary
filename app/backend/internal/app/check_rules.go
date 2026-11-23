@@ -195,7 +195,7 @@ func (s *taskService) queueCheckRules(c *gin.Context, taskID, projectID, languag
 		if input.All {
 			matches = matches && (existing.Selection == nil || existing.Selection.Mode == "all")
 		} else {
-			matches = matches && existing.Selection != nil && existing.Selection.CatalogVersion == input.Version && equalRuleIDs(existing.Selection.EnabledRuleIDs, input.IDs)
+			matches = matches && existing.Selection != nil && existing.Selection.CatalogVersion == input.Version && existing.Selection.MatchesRequest(input.IDs)
 		}
 		if !matches {
 			c.JSON(409, gin.H{"error": "run_idempotency_conflict"})
@@ -251,15 +251,4 @@ func (s *taskService) queueCheckRules(c *gin.Context, taskID, projectID, languag
 		status = 201
 	}
 	c.JSON(status, gin.H{"run": run})
-}
-func equalRuleIDs(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

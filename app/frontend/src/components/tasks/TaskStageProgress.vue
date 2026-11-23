@@ -76,6 +76,7 @@ const stateIcons: Readonly<Record<TaskStageState, Component>> = {
         </div>
         <p role="status" aria-live="polite">{{ model.summary }}</p>
         <small v-if="model.updatedAt" class="task-stages__updated">最近更新 {{ formatDateTime(model.updatedAt) }}</small>
+        <div v-if="$slots.actions" class="task-stages__actions"><slot name="actions" /></div>
       </div>
       <strong
         class="task-stages__percentage"
@@ -194,6 +195,7 @@ const stateIcons: Readonly<Record<TaskStageState, Component>> = {
 
 .task-stages__percentage small { display: block; margin-top: 3px; color: var(--ink-500); font: 11px sans-serif; text-align: right; }
 .task-stages__updated { display: block; margin-top: 3px; color: var(--ink-400); font-size: 11px; }
+.task-stages__actions { margin-top: 12px; }
 
 .task-stages--partial .task-stages__percentage {
   color: var(--warning);

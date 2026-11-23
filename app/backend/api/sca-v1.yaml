@@ -139,7 +139,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/Task'}, {$ref: '#/components/parameters/Idempotency'}, {$ref: '#/components/parameters/CSRF'}]
     post:
       security: [{sessionCookie: []}]
-      summary: Queue one environment-specific, snapshot-bound three-dimensional analysis
+      summary: Queue a three-dimensional impact analysis or a read-only dual-engine comparison against one snapshot
       requestBody:
         required: true
         content:
@@ -147,22 +147,33 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [scaRunId, inventoryId, environmentVersionId, policyId]
+              required: [scaRunId, inventoryId, environmentVersionId]
+              oneOf:
+                - required: [policyId]
+                  properties: {comparison: {const: false}}
+                - required: [comparison]
+                  properties: {comparison: {const: true}}
+                  not: {required: [policyId]}
               properties:
                 scaRunId: {type: string, format: uuid}
                 inventoryId: {type: string, format: uuid}
                 environmentVersionId: {type: string, format: uuid}
                 policyId: {type: string, format: uuid}
+                comparison: {type: boolean, description: 'For java_sca tasks. Runs ASM-CHA and SootUp-CHA without reserving or modifying dispositions.'}
       responses:
         '202': {description: 'run: {id,status,created}; knowledge digest and disposition generations are server-managed'}
+        '400': {description: Comparison requires a Java SCA task and does not accept a disposition policy.}
         '409': {$ref: '#/components/responses/Conflict'}
   /tasks/{taskID}/impact-analyses/{runID}:
     parameters: [{$ref: '#/components/parameters/Task'}, {name: runID, in: path, required: true, schema: {type: string, format: uuid}}]
     get:
       security: [{sessionCookie: []}]
       summary: Frozen request, run status and per-occurrence evidence
+      parameters:
+        - {name: view, in: query, schema: {type: string, enum: [summary]}, description: Return counts for this run and worker elapsed time in milliseconds when recorded}
+        - {name: cursor, in: query, schema: {type: string}, description: 'For comparisons, the last occurrence ID from the previous page.'}
       responses:
-        '200': {description: 'status, request, items: Assessment[]; code diagnostics and input/view digests explain proof coverage'}
+        '200': {description: 'Analysis returns status, request and Assessment items, or counts and durationMs in the summary view. Comparison returns status, request, summary (null until published), paired evidence items and nextCursor. The comparison summary includes scope, counts by engine, durations, optional sampled peak RSS and engine diagnostics.'}
   /tasks/{taskID}/vulnerability-occurrences:
     parameters: [{$ref: '#/components/parameters/Task'}]
     get:

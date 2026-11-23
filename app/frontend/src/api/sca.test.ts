@@ -1,8 +1,33 @@
 import { describe, it, expect } from 'vitest'
-import { parseOccurrence } from './sca'
+import { parseComponent, parseOccurrence } from './sca'
 import { deriveTaskStageProgress } from '@/utils/taskStages'
+import { taskResultTabsForInputType } from '@/components/tasks/taskResultProfile'
 
 describe('SCA result trust boundaries', () => {
+  it('retains vulnerability analysis and reports for the SBOM formats', () => {
+    for (const format of ['spdx-json', 'swid-xml', 'cyclonedx-json']) {
+      expect(taskResultTabsForInputType(format, 'sbom')).toEqual(['files', 'vulnerabilities', 'reports'])
+    }
+    expect(taskResultTabsForInputType('war', 'java_sca')).toContain('vulnerabilities')
+  })
+
+  it('preserves normalized component metadata for the SBOM detail drawer', () => {
+    const component = {
+      id: 'component',
+      sourceRef: 'SPDXRef-Library',
+      name: 'example-library',
+      version: '1.0.0',
+      path: 'lib/example-library.jar',
+      quality: 'identified',
+      supplier: 'Example supplier',
+      purl: 'pkg:maven/org.example/example-library@1.0.0',
+      cpe: 'cpe:2.3:a:example:example-library:1.0.0:*:*:*:*:*:*:*',
+      sha256: 'a'.repeat(64),
+      references: [{ type: 'website', value: 'https://example.org' }],
+    }
+    expect(parseComponent(component)).toEqual(component)
+  })
+
   it('preserves unknown and refuses an invalid disposition from the server', () => {
     const item = {
       id: 'a'.repeat(64),

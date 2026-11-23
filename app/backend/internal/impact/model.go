@@ -85,16 +85,24 @@ type Condition struct {
 	Value     string `json:"value"`
 	Dimension string `json:"dimension"`
 }
+type MethodTarget struct {
+	Owner      string `json:"owner"`
+	Name       string `json:"name"`
+	Descriptor string `json:"descriptor"`
+}
+
 type Rule struct {
-	ID                   string        `json:"id"`
-	Vulnerability        string        `json:"vulnerability"`
-	PURLPrefix           string        `json:"purlPrefix"`
-	Sources              []string      `json:"sources"`
-	TargetClassPrefixes  []string      `json:"targetClassPrefixes"`
-	CodeCoverageComplete bool          `json:"codeCoverageComplete"`
-	Alternatives         [][]Condition `json:"alternatives"`
-	ConditionsComplete   bool          `json:"conditionsComplete"`
-	Note                 string        `json:"note"`
+	ID                   string         `json:"id"`
+	Vulnerability        string         `json:"vulnerability"`
+	PURLPrefix           string         `json:"purlPrefix"`
+	Sources              []string       `json:"sources"`
+	TargetClassPrefixes  []string       `json:"targetClassPrefixes"`
+	TargetMethods        []MethodTarget `json:"targetMethods,omitempty"`
+	AffectedVersions     string         `json:"affectedVersions,omitempty"`
+	CodeCoverageComplete bool           `json:"codeCoverageComplete"`
+	Alternatives         [][]Condition  `json:"alternatives"`
+	ConditionsComplete   bool           `json:"conditionsComplete"`
+	Note                 string         `json:"note"`
 }
 type Bundle struct {
 	Version string `json:"version"`
@@ -110,6 +118,7 @@ type CodeResult struct {
 	InputSHA256   string   `json:"inputSha256"`
 	ViewDigest    string   `json:"viewDigest"`
 	RuleID        string   `json:"ruleId"`
+	MatchedTarget string   `json:"matchedTarget,omitempty"`
 }
 type Assessment struct {
 	ID                   string     `json:"id"`

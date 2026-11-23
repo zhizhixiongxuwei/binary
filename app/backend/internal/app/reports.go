@@ -307,6 +307,7 @@ func (s *taskService) buildReportSnapshot(ctx *gin.Context, taskID string, runID
 		return nil, err
 	}
 	runs := make([]map[string]any, 0, len(runIDs))
+	var sourceSectionRunIDs []string
 	for runRows.Next() {
 		var id, kind, status, subjectType, subjectID string
 		var quality, toolName, toolVersion, errorCode, errorMessage sql.NullString
@@ -326,6 +327,9 @@ func (s *taskService) buildReportSnapshot(ctx *gin.Context, taskID string, runID
 		if err != nil {
 			runRows.Close()
 			return nil, err
+		}
+		if (kind == "c_check" || kind == "java_check") && selection != nil && len(selection.Categories) != 0 {
+			sourceSectionRunIDs = append(sourceSectionRunIDs, id)
 		}
 		runs = append(runs, map[string]any{"id": id, "kind": kind, "status": status,
 			"subjectType": subjectType, "subjectId": subjectID, "resultQuality": nullableString(quality),
@@ -412,6 +416,15 @@ func (s *taskService) buildReportSnapshot(ctx *gin.Context, taskID string, runID
 			break
 		}
 	}
+	if len(sourceSectionRunIDs) > 0 {
+		coverage, err := s.sourceConfigurationCoverage(ctx, taskID, sourceSectionRunIDs)
+		if err != nil {
+			return nil, err
+		}
+		snapshot["sections"] = sourceReportSections(runs, findings, coverage)
+		snapshot["schema"] = "binaryscan-report-v6"
+	}
+
 	return snapshot, nil
 }
 

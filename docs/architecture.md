@@ -180,7 +180,7 @@ Trivy 的离线能力依赖镜像里已经包含漏洞数据库。当前运行�
 
 ## 8. 源码检测规则选择
 
-C/C++ 伪源码、Java、Python 检测启动前，通过 `GET /api/v1/tasks/:taskID/projects/:projectID/check-rules` 读取 Scanner 最近探测到的真实规则目录。界面默认全选，支持按中文名称、规则 ID 和 CWE 筛选与勾选；目录缺失、过期或 Scanner 之间目录冲突时禁止启动。当前目录分别包含 15、20、5 条规则，规则名称、说明和适用限制均由对应 Checker 提供。
+C/C++ 伪源码、Java、Python 检测启动前，通过 `GET /api/v1/tasks/:taskID/projects/:projectID/check-rules` 读取 Scanner 最近探测到的真实规则目录。界面默认全选，支持按中文名称、规则 ID 和 CWE 筛选与勾选。C/C++ 和 Java 只允许修改普通缺陷的选择，至少选一条。恶意代码、敏感信息和配置安全由服务端固定加入运行。目录缺失、过期或 Scanner 之间存在版本冲突时禁止启动。当前目录分别包含 25、26、5 条规则，规则名称、说明和适用限制来自对应 Checker。新版 C/C++ 和 Java 运行导出的四章在 JSON 中通过 sections 各项下的零基 findingIndexes 引用同一份 findings。
 
 启动请求携带 `ruleIds` 和 `catalogVersion`，App 将规则集合与版本冻结到本次运行，幂等重试必须保持同一集合。Scanner 在提交源码前重新核对 Checker 目录版本，Checker 只执行启用规则，并返回实际应用的规则集合供 Scanner 核验。兼容不带选择参数的旧调用时，也会冻结当时目录的全部规则。
 

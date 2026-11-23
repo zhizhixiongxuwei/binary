@@ -1008,6 +1008,9 @@ components:
       description: Immutable run selection; null means legacy selection was not recorded
       properties:
         catalog_version: { type: string }
+        categories:
+          type: object
+          additionalProperties: { enum: [code_defect, malicious_code, sensitive_information, configuration_security] }
         enabled_rule_ids: { type: array, items: { type: string } }
         enabled_count: { type: integer, minimum: 1 }
         total_rules: { type: integer, minimum: 1 }
@@ -1041,6 +1044,7 @@ components:
               cwes: { type: array, items: { type: string } }
               severity: { type: string }
               language: { type: string }
+              category: { enum: [code_defect, malicious_code, sensitive_information, configuration_security] }
               default_enabled: { type: boolean }
               limitations: { type: array, items: { type: string } }
     OverviewBucket:

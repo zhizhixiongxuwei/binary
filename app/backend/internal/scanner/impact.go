@@ -15,21 +15,12 @@ import (
 	"time"
 )
 
-type impactRunRequest struct {
-	SCARunID             string            `json:"scaRunId"`
-	InventoryID          string            `json:"inventoryId"`
-	EnvironmentVersionID string            `json:"environmentVersionId"`
-	PolicyID             string            `json:"policyId"`
-	KnowledgeDigest      string            `json:"knowledgeDigest"`
-	Revisions            map[string]uint64 `json:"revisions"`
-}
-
 func (e *Executor) analyzeImpact(ctx context.Context, claim job.Claim) error {
 	subject, body, err := e.scaSubject(ctx, claim.RunID)
 	if err != nil {
 		return err
 	}
-	var request impactRunRequest
+	var request impact.RunRequest
 	if err = json.Unmarshal(body, &request); err != nil {
 		return err
 	}
@@ -38,9 +29,12 @@ func (e *Executor) analyzeImpact(ctx context.Context, claim job.Claim) error {
 	if err != nil {
 		return err
 	}
-	policy, err := store.Policy(ctx, subject.taskID, request.PolicyID)
-	if err != nil {
-		return err
+	var policy impact.PolicyVersion
+	if !request.Comparison {
+		policy, err = store.Policy(ctx, subject.taskID, request.PolicyID)
+		if err != nil {
+			return err
+		}
 	}
 	bundle, err := impact.Rules()
 	if err != nil {
@@ -83,8 +77,8 @@ func (e *Executor) analyzeImpact(ctx context.Context, claim job.Claim) error {
 			rule := &bundle.Rules[i]
 			if o.Vulnerability.Component.Quality == "identified" && rule.Vulnerability == o.Vulnerability.ID && strings.HasPrefix(o.Vulnerability.Component.PURL, rule.PURLPrefix) {
 				rules[o.ID] = rule
-				if len(rule.TargetClassPrefixes) > 0 && policy.Config.Reachability {
-					targets = append(targets, impact.Target{OccurrenceID: o.ID, ComponentPath: o.Vulnerability.Component.Path, RuleID: rule.ID, Prefixes: rule.TargetClassPrefixes})
+				if (len(rule.TargetClassPrefixes) > 0 || len(rule.TargetMethods) > 0) && (request.Comparison || policy.Config.Reachability) {
+					targets = append(targets, impact.Target{OccurrenceID: o.ID, ComponentPath: o.Vulnerability.Component.Path, RuleID: rule.ID, Prefixes: rule.TargetClassPrefixes, Methods: rule.TargetMethods})
 				}
 				break
 			}
@@ -92,6 +86,17 @@ func (e *Executor) analyzeImpact(ctx context.Context, claim job.Claim) error {
 	}
 	java := impact.JavaResponse{Results: map[string]impact.CodeResult{}}
 	job.ReportProgress(ctx, "impact-code", 0, int64(len(targets)), "vulnerabilities")
+	javaRequest := impact.JavaRequest{
+		Schema: "java-impact-v1", InputSHA256: inventory.Document.InputSHA256, JavaRelease: env.Config.JavaRelease,
+		ApplicationType: env.Config.ApplicationType, EntryPoints: env.Config.EntryPoints, Targets: targets,
+	}
+	for _, target := range targets {
+		if len(target.Methods) > 0 {
+			javaRequest.Schema = "java-impact-v2"
+			javaRequest.Engine = impact.ASMEngine
+			break
+		}
+	}
 	if len(targets) > 0 && subject.inputCategory == "java_sca" {
 		input, err := e.blobPath(subject.storageKey)
 		if err != nil {
@@ -125,7 +130,13 @@ func (e *Executor) analyzeImpact(ctx context.Context, claim job.Claim) error {
 			}
 			inputs = append(inputs, impact.Input{SHA256: digest, LogicalPath: "external:" + taskID + "/" + name, Size: size, Filename: filename})
 		}
-		java, err = impact.CallJava(ctx, e.cfg.Worker.JavaCheckerURL, impact.JavaRequest{Schema: "java-impact-v1", InputSHA256: inventory.Document.InputSHA256, JavaRelease: env.Config.JavaRelease, ApplicationType: env.Config.ApplicationType, EntryPoints: env.Config.EntryPoints, Inputs: inputs, Targets: targets})
+		javaRequest.Inputs = inputs
+	}
+	if request.Comparison {
+		return e.compareImpact(ctx, claim, request, javaRequest, occurrences, rules)
+	}
+	if len(javaRequest.Inputs) > 0 {
+		java, err = impact.CallJava(ctx, e.cfg.Worker.JavaCheckerURL, javaRequest)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNAVAILABLE") || strings.Contains(err.Error(), "connect") {
 				return job.Retryable(err, 5*time.Second)

@@ -8,9 +8,12 @@ export interface ComponentInstance {
   group?: string
   version: string
   purl?: string
+  cpe?: string
+  supplier?: string
   path: string
   quality: string
   sha256?: string
+  references?: { type: string; value: string }[]
 }
 export interface Inventory {
   id: string
@@ -34,6 +37,49 @@ export interface ScaRun {
   quality: string
   error: string
   inventoryId: string
+  scaRunId: string
+  environmentVersionId: string
+  comparison?: boolean
+}
+export type ReachabilityState = 'reachable' | 'not_reachable' | 'unknown' | 'not_analyzed'
+export interface ImpactRunSummary {
+  status: string
+  counts: Record<ReachabilityState, number>
+  durationMs?: number
+}
+export interface MethodTarget {
+  owner: string
+  name: string
+  descriptor: string
+}
+export interface EngineComparison {
+  version: string
+  status: string
+  counts: Record<'reachable' | 'not_reachable' | 'unknown', number>
+  durationMs: number
+  peakRssBytes?: number
+  diagnostics: string[]
+}
+export interface ComparisonOccurrence {
+  occurrenceId: string
+  vulnerabilityId: string
+  componentName: string
+  componentVersion: string
+  componentPath: string
+  methods: MethodTarget[]
+  asm: Assessment['code']
+  sootUp: Assessment['code']
+}
+export interface ImpactComparison {
+  scaRunId: string
+  inventoryId: string
+  environmentVersionId: string
+  knowledgeDigest: string
+  total: number
+  differences: number
+  engines: EngineComparison[]
+  items: ComparisonOccurrence[]
+  nextCursor: string
 }
 export interface Fact {
   value: string
@@ -83,6 +129,9 @@ export interface Assessment {
     complete: boolean
     engineVersion: string
     viewDigest: string
+    inputSha256?: string
+    ruleId?: string
+    matchedTarget?: string
   }
 }
 export interface Disposition {
@@ -165,12 +214,19 @@ export function parseComponent(v: unknown): ComponentInstance {
     quality: text(r.quality),
     ...(r.group ? { group: text(r.group) } : {}),
     ...(r.purl ? { purl: text(r.purl) } : {}),
+    ...(r.cpe ? { cpe: text(r.cpe) } : {}),
+    ...(r.supplier ? { supplier: text(r.supplier) } : {}),
     ...(r.sha256 ? { sha256: text(r.sha256) } : {}),
+    ...(r.references === undefined ? {} : {
+      references: list(r.references).map((value) => {
+        const reference = object(value)
+        return { type: text(reference.type), value: text(reference.value) }
+      }),
+    }),
   }
 }
 function parseAssessment(v: unknown): Assessment {
-  const a = object(v),
-    code = object(a.code)
+  const a = object(v)
   return {
     id: text(a.id),
     runId: text(a.runId),
@@ -199,14 +255,21 @@ function parseAssessment(v: unknown): Assessment {
     evidence: strings(a.evidence),
     validUntil: text(a.validUntil),
     knowledgeDigest: text(a.knowledgeDigest),
-    code: {
-      state: text(code.state),
-      path: strings(code.path),
-      diagnostics: strings(code.diagnostics),
-      complete: boolean(code.complete),
-      engineVersion: text(code.engineVersion),
-      viewDigest: text(code.viewDigest),
-    },
+    code: parseCode(a.code),
+  }
+}
+function parseCode(value: unknown): Assessment['code'] {
+  const code = object(value)
+  return {
+    state: text(code.state),
+    path: strings(code.path),
+    diagnostics: strings(code.diagnostics),
+    complete: boolean(code.complete),
+    engineVersion: text(code.engineVersion),
+    viewDigest: text(code.viewDigest),
+    ...(code.inputSha256 === undefined ? {} : { inputSha256: text(code.inputSha256) }),
+    ...(code.ruleId === undefined ? {} : { ruleId: text(code.ruleId) }),
+    ...(code.matchedTarget ? { matchedTarget: text(code.matchedTarget) } : {}),
   }
 }
 export function parseOccurrence(v: unknown): Occurrence {
@@ -352,6 +415,9 @@ export const scaApi = {
         quality: text(x.quality),
         error: text(x.error),
         inventoryId: text(x.inventoryId),
+        scaRunId: x.scaRunId === undefined ? '' : text(x.scaRunId),
+        environmentVersionId: x.environmentVersionId === undefined ? '' : text(x.environmentVersionId),
+        ...(x.comparison === true ? { comparison: true } : {}),
       }
     })
     return { inventories, runs }
@@ -431,12 +497,79 @@ export const scaApi = {
       (await request(taskPath(taskId) + '/analysis-policies', 'POST', policy))
         .item,
     )
-    return request(taskPath(taskId) + '/impact-analyses', 'POST', {
+    const result = await request(taskPath(taskId) + '/impact-analyses', 'POST', {
       scaRunId,
       inventoryId,
       environmentVersionId,
       policyId: text(p.id),
     })
+    const run = object(result.run)
+    return { id: text(run.id), status: text(run.status) }
+  },
+  async impactSummary(taskId: string, runId: string): Promise<ImpactRunSummary> {
+    const r = await request(taskPath(taskId) + '/impact-analyses/' + encodeURIComponent(runId) + '?view=summary')
+    const counts = object(r.counts)
+    return {
+      status: text(r.status),
+      counts: {
+        reachable: number(counts.reachable),
+        not_reachable: number(counts.not_reachable),
+        unknown: number(counts.unknown),
+        not_analyzed: number(counts.not_analyzed),
+      },
+      ...(r.durationMs === undefined ? {} : { durationMs: number(r.durationMs) }),
+    }
+  },
+  async compareImpact(taskId: string, scaRunId: string, inventoryId: string, environmentVersionId: string) {
+    const response = await request(taskPath(taskId) + '/impact-analyses', 'POST', {
+      comparison: true,
+      scaRunId,
+      inventoryId,
+      environmentVersionId,
+    })
+    const run = object(response.run)
+    return { id: text(run.id), status: text(run.status) }
+  },
+  async comparison(taskId: string, runId: string, cursor = ''): Promise<ImpactComparison> {
+    const response = await request(taskPath(taskId) + '/impact-analyses/' + encodeURIComponent(runId)
+      + '?' + new URLSearchParams({ cursor }))
+    const s = object(response.summary)
+    return {
+      scaRunId: text(s.scaRunId),
+      inventoryId: text(s.inventoryId),
+      environmentVersionId: text(s.environmentVersionId),
+      knowledgeDigest: text(s.knowledgeDigest),
+      total: number(s.total),
+      differences: number(s.differences),
+      engines: list(s.engines).map((v) => {
+        const e = object(v), counts = object(e.counts)
+        return {
+          version: text(e.version),
+          status: text(e.status),
+          counts: { reachable: number(counts.reachable), not_reachable: number(counts.not_reachable), unknown: number(counts.unknown) },
+          durationMs: number(e.durationMs),
+          ...(e.peakRssBytes === undefined ? {} : { peakRssBytes: number(e.peakRssBytes) }),
+          diagnostics: strings(e.diagnostics),
+        }
+      }),
+      items: list(response.items).map((v) => {
+        const item = object(v)
+        return {
+          occurrenceId: text(item.occurrenceId),
+          vulnerabilityId: text(item.vulnerabilityId),
+          componentName: text(item.componentName),
+          componentVersion: text(item.componentVersion),
+          componentPath: text(item.componentPath),
+          methods: (item.methods === undefined ? [] : list(item.methods)).map((t) => {
+            const method = object(t)
+            return { owner: text(method.owner), name: text(method.name), descriptor: text(method.descriptor) }
+          }),
+          asm: parseCode(item.asm),
+          sootUp: parseCode(item.sootUp),
+        }
+      }),
+      nextCursor: text(response.nextCursor),
+    }
   },
   async change(
     taskId: string,

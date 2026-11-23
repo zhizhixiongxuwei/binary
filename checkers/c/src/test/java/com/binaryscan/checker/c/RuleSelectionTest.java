@@ -24,7 +24,7 @@ final class RuleSelectionTest {
         var catalog = mapper.valueToTree(controller.rules());
         assertEquals("checker-v1", catalog.get("version").asText());
         assertEquals("c", catalog.get("language").asText());
-        assertEquals(15, catalog.get("rules").size());
+        assertEquals(25, catalog.get("rules").size());
         assertTrue(RuleCatalog.VERSION.matches("sha256:[0-9a-f]{64}"));
         assertEquals(RuleCatalog.IDS, CAnalyzer.RULE_IDS);
         for (var rule : RuleCatalog.RULES) {
@@ -35,7 +35,7 @@ final class RuleSelectionTest {
         var reversed = new ArrayList<>(RuleCatalog.RULES); Collections.reverse(reversed);
         assertEquals(RuleCatalog.VERSION, RuleCatalog.version(reversed));
         var old = reversed.getFirst();
-        reversed.set(0, new RuleCatalog.Rule(old.id(), old.name()+"（修订）", old.description(), old.cwes(), old.severity(), old.language(), old.default_enabled(), old.limitations()));
+        reversed.set(0, new RuleCatalog.Rule(old.id(), old.name()+"（修订）", old.description(), old.cwes(), old.severity(), old.language(), old.default_enabled(), old.limitations(), old.category()));
         assertNotEquals(RuleCatalog.VERSION, RuleCatalog.version(reversed));
     }
 
@@ -43,13 +43,13 @@ final class RuleSelectionTest {
     void legacyRequestsRunAllRulesWhileSelectionsAreCanonicalAndReturned() throws Exception {
         String source = "void run(char *input) { gets(input); system(input); }";
         var legacy = controller.check(new Models.CheckRequest("checker-v1", "project", "c", List.of(new Models.SourceFile("sample.c", source)), null, null));
-        assertEquals(15, legacy.appliedRuleIds().size()); assertEquals(RuleCatalog.VERSION, legacy.catalogVersion());
+        assertEquals(25, legacy.appliedRuleIds().size()); assertEquals(RuleCatalog.VERSION, legacy.catalogVersion());
         var selected = controller.check(new Models.CheckRequest("checker-v1", "project", "c", List.of(new Models.SourceFile("sample.c", source)),
             List.of("cwe-78-command", "cwe-78-command"), RuleCatalog.VERSION));
         assertEquals(List.of("cwe-78-command"), selected.appliedRuleIds());
         assertFalse(selected.findings().isEmpty()); assertTrue(selected.findings().stream().allMatch(f -> f.ruleId().equals("cwe-78-command")));
         var omitted = mapper.readTree("{\"version\":\"checker-v1\",\"projectId\":\"p\",\"language\":\"c\",\"files\":[]}");
-        assertEquals(15, controller.checkHttp(omitted).appliedRuleIds().size());
+        assertEquals(25, controller.checkHttp(omitted).appliedRuleIds().size());
     }
 
     @Test

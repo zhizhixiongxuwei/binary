@@ -13,13 +13,33 @@ import static org.springframework.asm.Opcodes.*;
 final class ImpactGraph {
     static final String VERSION = "asm-cha-v1";
     record Input(String sha256, String logicalPath, long size) {}
-    record Target(String occurrenceId, String componentPath, String ruleId, List<String> prefixes) {}
+    record MethodTarget(String owner, String name, String descriptor) {
+        String key() { return owner + "#" + name + descriptor; }
+    }
+    record Target(String occurrenceId, String componentPath, String ruleId, List<String> prefixes,
+                  List<MethodTarget> methods) {
+        Target(String occurrenceId, String componentPath, String ruleId, List<String> prefixes) {
+            this(occurrenceId, componentPath, ruleId, prefixes, List.of());
+        }
+    }
     record Request(String schemaVersion, String inputSha256, int javaRelease, String applicationType,
-                   List<String> entryPoints, List<Input> inputs, List<Target> targets) {}
+                   List<String> entryPoints, List<Input> inputs, List<Target> targets, String engine) {
+        Request(String schemaVersion, String inputSha256, int javaRelease, String applicationType,
+                List<String> entryPoints, List<Input> inputs, List<Target> targets) {
+            this(schemaVersion, inputSha256, javaRelease, applicationType, entryPoints, inputs, targets, null);
+        }
+        String engineVersion() { return engine == null ? VERSION : engine; }
+    }
     record Result(String state, List<String> path, List<String> diagnostics, boolean complete,
-                  String engineVersion, String inputSha256, String viewDigest, String ruleId) {}
+                  String engineVersion, String inputSha256, String viewDigest, String ruleId, String matchedTarget) {}
     record Response(String schemaVersion, String inputSha256, int javaRelease, String viewDigest,
-                    Map<String,Result> results, int classes, int methods, int edges, List<String> diagnostics) {}
+                    Map<String,Result> results, int classes, int methods, int edges, List<String> diagnostics,
+                    long durationMs, Long peakRssBytes) {
+        Response withMetrics(long durationMs, Long peakRssBytes) {
+            return new Response(schemaVersion, inputSha256, javaRelease, viewDigest, results,
+                classes, methods, edges, diagnostics, durationMs, peakRssBytes);
+        }
+    }
     record Call(int opcode,String owner,String name,String descriptor) {}
     static final class Method {
         String key,owner,name,descriptor; int access; boolean application; boolean dynamic;
@@ -35,13 +55,19 @@ final class ImpactGraph {
     private final Set<String> diagnostics = new TreeSet<>();
     private long expanded; private int entries,modules,edges,methodCount;
     private boolean complete=true;
+    private ZipOutputStream effectiveArchive;
     ImpactGraph(Request request) { this.request=request; }
 
     Response analyze(Path directory) throws Exception {
-        for(int i=0;i<request.inputs().size();i++) {
-            var input=request.inputs().get(i); byte[] body=Files.readAllBytes(directory.resolve("input-"+i+".jar"));
-            if(body.length!=input.size() || !sha(body).equals(input.sha256())) throw new IOException("input digest mismatch");
-            readArchive(body,input.logicalPath(),i==0,0);
+        boolean soot = SootUpImpact.VERSION.equals(request.engine());
+        Path effective = directory.resolve("effective.jar");
+        try (var archive = soot ? new ZipOutputStream(Files.newOutputStream(effective)) : null) {
+            effectiveArchive = archive;
+            for(int i=0;i<request.inputs().size();i++) {
+                var input=request.inputs().get(i); byte[] body=Files.readAllBytes(directory.resolve("input-"+i+".jar"));
+                if(body.length!=input.size() || !sha(body).equals(input.sha256())) throw new IOException("input digest mismatch");
+                readArchive(body,input.logicalPath(),i==0,0);
+            }
         }
         for(Klass k:classes.values()) for(Method m:k.methods.values()) methods.put(m.key,m);
         var roots=new TreeSet<String>(); boolean hasEntry=false;
@@ -57,6 +83,53 @@ final class ImpactGraph {
         }
         if(request.entryPoints()!=null)for(String root:request.entryPoints())if(!methods.containsKey(root))gap("ENTRY_NOT_RESOLVED:"+root);
         if(!hasEntry)gap("NO_SUPPORTED_APPLICATION_ENTRY");
+        Map<String,String> parent = roots.isEmpty() ? Map.of()
+            : soot ? walkSootUp(effective, roots) : walkAsm(roots);
+        var digest=MessageDigest.getInstance("SHA-256");digest.update(Integer.toString(request.javaRelease()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        for(Klass k:classes.values())digest.update(("\n"+k.name+":"+k.origin+":"+k.digest).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String view=HexFormat.of().formatHex(digest.digest());
+        var results=new TreeMap<String,Result>();
+        for (Target target : request.targets()) {
+            var candidates = targetMethods(target);
+            String hit = candidates.stream().filter(parent::containsKey).findFirst().orElse(null);
+            var reasons = new ArrayList<>(diagnostics);
+            if (candidates.isEmpty()) reasons.add("VULNERABLE_TARGET_NOT_IDENTIFIED");
+            boolean covered = complete && !candidates.isEmpty() && hasEntry;
+            if (target.methods() != null && !target.methods().isEmpty()
+                    && candidates.size() != target.methods().size()) {
+                reasons.add("METHOD_TARGETS_PARTIALLY_IDENTIFIED");
+                covered = false;
+            }
+            var path = new ArrayList<String>();
+            for (String cursor = hit; cursor != null && !cursor.isEmpty() && path.size() < 256; cursor = parent.get(cursor)) {
+                path.add(cursor);
+            }
+            Collections.reverse(path);
+            results.put(target.occurrenceId(), new Result(hit != null ? "reachable" : covered ? "not_reachable" : "unknown",
+                path, reasons, covered, request.engineVersion(), request.inputSha256(), view, target.ruleId(), hit));
+        }
+        return new Response(request.schemaVersion(), request.inputSha256(), request.javaRelease(), view,
+            results, classes.size(), methods.size(), edges, new ArrayList<>(diagnostics), 0, null);
+    }
+
+    private List<String> targetMethods(Target target) {
+        if (target.methods() != null && !target.methods().isEmpty()) {
+            return target.methods().stream()
+                .filter(method -> {
+                    Klass klass = classes.get(method.owner());
+                    return klass != null && klass.origin.equals(target.componentPath())
+                        && methods.containsKey(method.key());
+                }).map(MethodTarget::key).sorted().toList();
+        }
+        if (target.prefixes() == null) return List.of();
+        return classes.values().stream()
+            .filter(klass -> klass.origin.equals(target.componentPath())
+                && target.prefixes().stream().anyMatch(klass.name::startsWith))
+            .flatMap(klass -> klass.methods.values().stream())
+            .map(method -> method.key).toList();
+    }
+
+    private Map<String,String> walkAsm(Set<String> roots) throws IOException {
         var parent=new LinkedHashMap<String,String>(); var queue=new ArrayDeque<String>();
         for(String r:roots){parent.put(r,"");queue.add(r);}
         for(String r:roots)initialize(methods.get(r).owner,r,parent,queue,new HashSet<>());
@@ -73,21 +146,42 @@ final class ImpactGraph {
             }
             if(parent.size()>100000)throw new IOException("REACHABLE_METHOD_LIMIT");
         }
-        var digest=MessageDigest.getInstance("SHA-256");digest.update(Integer.toString(request.javaRelease()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        for(Klass k:classes.values())digest.update(("\n"+k.name+":"+k.origin+":"+k.digest).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        String view=HexFormat.of().formatHex(digest.digest());
-        var results=new TreeMap<String,Result>();
-        for(Target t:request.targets()) {
-            String hit=null;boolean present=false;
-            for(Klass k:classes.values())if(k.origin.equals(t.componentPath())&&t.prefixes().stream().anyMatch(k.name::startsWith)){
-                present=true;for(Method m:k.methods.values())if(parent.containsKey(m.key)){hit=m.key;break;}if(hit!=null)break;
+        return parent;
+    }
+
+    private Map<String,String> walkSootUp(Path archive, Set<String> roots) throws IOException {
+        var graph = new SootUpImpact(archive, roots.stream().map(methods::get).toList());
+        edges = graph.edgeCount();
+        if (edges > 300000) throw new IOException("CALL_EDGE_LIMIT");
+        var parent = new LinkedHashMap<String,String>();
+        var queue = new ArrayDeque<String>();
+        for (String root : roots) enqueue(root, "", parent, queue);
+        for (String root : roots) initialize(methods.get(root).owner, root, parent, queue, new HashSet<>());
+        while (!queue.isEmpty()) {
+            check();
+            String key = queue.remove();
+            Method method = methods.get(key);
+            if ((method.access & ACC_NATIVE) != 0) gap("NATIVE_METHOD:" + key);
+            if (method.dynamic) gap("UNMODELED_DYNAMIC_CALL:" + key);
+            Set<String> targets = graph.targets(method);
+            for (String target : targets) {
+                if (methods.containsKey(target)) enqueue(target, key, parent, queue);
             }
-            var reasons=new ArrayList<>(diagnostics);if(!present)reasons.add("VULNERABLE_TARGET_NOT_IDENTIFIED");
-            String state=hit!=null?"reachable":complete&&present&&hasEntry?"not_reachable":"unknown";
-            var path=new ArrayList<String>();if(hit!=null){String cursor=hit;while(cursor!=null&&!cursor.isEmpty()&&path.size()<256){path.add(cursor);cursor=parent.get(cursor);}Collections.reverse(path);}
-            results.put(t.occurrenceId(),new Result(state,path,reasons,complete&&present&&hasEntry,VERSION,request.inputSha256(),view,t.ruleId()));
+            for (String owner : method.initialize) initialize(owner, key, parent, queue, new HashSet<>());
+            // Audit unresolved bytecode and omitted dispatch edges before permitting a negative result.
+            for (Call call : method.calls) {
+                Set<String> expected = resolve(call);
+                if (expected.isEmpty() && !safeRuntime(call)) {
+                    gap("UNRESOLVED_CALL:" + call.owner + "#" + call.name + call.descriptor);
+                } else if (!targets.containsAll(expected)) {
+                    gap("SOOTUP_EDGE_NOT_MODELED:" + call.owner + "#" + call.name + call.descriptor);
+                }
+                if (call.opcode == INVOKESTATIC || call.name.equals("<init>")) {
+                    initialize(call.owner, key, parent, queue, new HashSet<>());
+                }
+            }
         }
-        return new Response("java-impact-v1",request.inputSha256(),request.javaRelease(),view,results,classes.size(),methods.size(),edges,new ArrayList<>(diagnostics));
+        return parent;
     }
     private void enqueue(String target,String from,Map<String,String>parent,Deque<String>queue){if(!parent.containsKey(target)){parent.put(target,from);queue.add(target);}}
     private void initialize(String owner,String from,Map<String,String>parent,Deque<String>queue,Set<String>seen){
@@ -153,6 +247,14 @@ final class ImpactGraph {
             }
         },ClassReader.SKIP_FRAMES|ClassReader.SKIP_DEBUG);
         Klass prior=classes.putIfAbsent(k.name,k);if(prior!=null)gap("DUPLICATE_CLASS:"+k.name);
+        if (prior == null && effectiveArchive != null) {
+            if (k.name.startsWith("/") || k.name.contains(".") || k.name.contains("\\") || k.name.contains(":")) {
+                throw new IOException("UNSAFE_CLASS_NAME");
+            }
+            effectiveArchive.putNextEntry(new ZipEntry(k.name + ".class"));
+            effectiveArchive.write(data);
+            effectiveArchive.closeEntry();
+        }
     }
     private void gap(String diagnostic){complete=false;if(diagnostics.size()<100)diagnostics.add(diagnostic);}
     private void check()throws IOException{if(Thread.currentThread().isInterrupted())throw new IOException("ANALYSIS_CANCELLED");}
