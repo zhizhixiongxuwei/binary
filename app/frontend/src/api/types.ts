@@ -1111,6 +1111,7 @@ export interface UploadSession {
   id: string
   filename?: string
   content_type?: string
+  allow_raw?: boolean
   part_size: number
   sha256?: string
   size_bytes?: number
@@ -1174,6 +1175,7 @@ export interface CreateUploadInput {
   filename: string
   size: number
   content_type: string
+  allow_raw?: boolean
   /** @deprecated Unified intake chooses analysis_mode after upload. */
   input_category?: InputCategory
 }

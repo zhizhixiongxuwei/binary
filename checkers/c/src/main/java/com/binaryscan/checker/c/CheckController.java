@@ -26,6 +26,7 @@ final class CheckController {
     // 限额既保护 Checker 内存，也约束 scanner 与 Checker 之间的内部协议。
     private static final int MAX_FILES = 3000;
     private static final long MAX_BYTES = 128L * 1024 * 1024;
+    private static final int MAX_LOCK_ORDERS = 2048;
     private final CAnalyzer analyzer;
 
     CheckController(CAnalyzer analyzer) {
@@ -53,16 +54,25 @@ final class CheckController {
         try { applied = RuleCatalog.selection(request.ruleIds(), request.catalogVersion()); }
         catch (IllegalArgumentException failure) { throw new InvalidRequest(); }
         var findings = new ArrayList<Models.Finding>();
+        var lockOrders = new ArrayList<Models.LockOrder>();
+        var diagnostics = new ArrayList<String>();
+        var selected = Set.copyOf(applied);
         for (Models.SourceFile file : request.files()) {
             validatePath(file.path());
-            findings.addAll(analyzer.analyze(file, Set.copyOf(applied)));
+            var analysis = analyzer.inspect(file, selected);
+            findings.addAll(analysis.findings());
+            int remaining = MAX_LOCK_ORDERS - lockOrders.size();
+            if (analysis.lockOrders().size() > remaining && diagnostics.isEmpty()) diagnostics.add("lock order observation limit reached");
+            lockOrders.addAll(analysis.lockOrders().subList(0, Math.min(remaining, analysis.lockOrders().size())));
             // 大项目达到上限时返回 partial，而不是继续占用内存或让整个批次失败。
             if (findings.size() > 10_000) {
+                diagnostics.add("finding limit reached");
                 return new Models.CheckResponse("checker-v1", request.projectId(), "partial",
-                    findings.subList(0, 10_000), List.of("finding limit reached"), RuleCatalog.VERSION, applied);
+                    findings.subList(0, 10_000), diagnostics, RuleCatalog.VERSION, applied, lockOrders);
             }
         }
-        return new Models.CheckResponse("checker-v1", request.projectId(), "complete", findings, List.of(), RuleCatalog.VERSION, applied);
+        return new Models.CheckResponse("checker-v1", request.projectId(), diagnostics.isEmpty() ? "complete" : "partial",
+            findings, diagnostics, RuleCatalog.VERSION, applied, lockOrders);
     }
 
     @GetMapping("/v1/rules")

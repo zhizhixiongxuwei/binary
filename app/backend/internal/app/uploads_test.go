@@ -3,12 +3,18 @@ package app
 import (
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"binaryscan.local/backend/internal/filetype"
+	"github.com/gin-gonic/gin"
 )
 
 func TestAnalysisOptionsExposeSupportedAndNotApplicableModes(t *testing.T) {
@@ -18,6 +24,9 @@ func TestAnalysisOptionsExposeSupportedAndNotApplicableModes(t *testing.T) {
 		supported map[string]bool
 	}{
 		{format: "jar", supported: map[string]bool{"binary": true, "archive": true, "container": false}},
+		{format: "raw", supported: map[string]bool{"binary": true}},
+		{format: "intel-hex", supported: map[string]bool{"binary": true}},
+		{format: "war", supported: map[string]bool{"binary": true, "archive": true}},
 		{format: "docker-tar", supported: map[string]bool{"binary": false, "archive": true, "container": true}},
 		{format: "iso9660", supported: map[string]bool{"binary": false, "archive": true, "container": false}},
 		{format: "ext4", supported: map[string]bool{"binary": false, "archive": true, "container": false}},
@@ -40,6 +49,85 @@ func TestAnalysisOptionsExposeSupportedAndNotApplicableModes(t *testing.T) {
 
 	if message := unsupportedAnalysisMessage(filetype.AnalysisModeContainer, "ext4"); message == "" {
 		t.Fatal("container not-applicable message is empty")
+	}
+}
+
+func TestRawUploadSession(t *testing.T) {
+	s := cleanupTestService(t)
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set("currentUser", currentUser{ID: 1, Role: "operator"}) })
+	router.POST("/uploads", s.createUpload)
+	router.PUT("/uploads/:uploadID/parts/:partNumber", s.putUploadPart)
+	router.POST("/uploads/:uploadID/complete", s.completeUpload)
+	router.POST("/uploads/:uploadID/tasks", s.createUploadTask)
+
+	request := func(t *testing.T, method, path, body string, headers map[string]string, expected int) []byte {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		for name, value := range headers {
+			r.Header.Set(name, value)
+		}
+		router.ServeHTTP(w, r)
+		if w.Code != expected {
+			t.Fatalf("%s %s returned %d, want %d: %s", method, path, w.Code, expected, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	for _, test := range []struct {
+		name, body, format string
+		allowRaw           bool
+	}{
+		{name: "disabled", body: "binary\x00bytes"},
+		{name: "enabled", body: "binary\x00bytes", allowRaw: true, format: "raw"},
+		{name: "elf", body: "\x7fELF\x02", allowRaw: true, format: "elf64"},
+		{name: "damaged_zip", body: "PK\x03\x04broken", allowRaw: true},
+		{name: "damaged_hex", body: ":00000001F0\n", allowRaw: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			headers := map[string]string{"Idempotency-Key": test.name}
+			metadata := createUploadRequest{Filename: test.name + ".bin", Size: int64(len(test.body)), ContentType: "application/octet-stream", AllowRaw: test.allowRaw}
+			body, err := json.Marshal(metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var session uploadSessionResponse
+			if err := json.Unmarshal(request(t, http.MethodPost, "/uploads", string(body), headers, http.StatusCreated), &session); err != nil {
+				t.Fatal(err)
+			}
+			if session.ID == "" || session.AllowRaw != test.allowRaw {
+				t.Fatalf("unexpected creation session: %+v", session)
+			}
+			request(t, http.MethodPost, "/uploads", string(body), headers, http.StatusOK)
+			metadata.AllowRaw = !test.allowRaw
+			changed, err := json.Marshal(metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request(t, http.MethodPost, "/uploads", string(changed), headers, http.StatusConflict)
+			path := "/uploads/" + session.ID
+			request(t, http.MethodPut, path+"/parts/1", test.body, map[string]string{
+				"Content-Range":  fmt.Sprintf("bytes 0-%d/%d", len(test.body)-1, len(test.body)),
+				"X-Chunk-SHA256": fmt.Sprintf("%x", sha256.Sum256([]byte(test.body))),
+			}, http.StatusNoContent)
+			if test.format == "" {
+				request(t, http.MethodPost, path+"/complete", "", nil, http.StatusUnprocessableEntity)
+				return
+			}
+			if err := json.Unmarshal(request(t, http.MethodPost, path+"/complete", "", nil, http.StatusOK), &session); err != nil {
+				t.Fatal(err)
+			}
+			if session.DetectedFormat != test.format || session.DetectedCategory != "binary" || session.AllowRaw != test.allowRaw {
+				t.Fatalf("unexpected completed session: %+v", session)
+			}
+			var task uploadTaskResponse
+			if err := json.Unmarshal(request(t, http.MethodPost, path+"/tasks", `{"analysis_mode":"binary"}`, headers, http.StatusCreated), &task); err != nil {
+				t.Fatal(err)
+			}
+			if !task.Supported || task.TaskID == "" || task.Status != "ready" {
+				t.Fatalf("unexpected binary task: %+v", task)
+			}
+		})
 	}
 }
 

@@ -23,6 +23,7 @@ export interface UnifiedUploadItem {
   filename: string
   size: number
   contentType: string
+  allowRaw: boolean
   status: UnifiedUploadStatus
   progress: number
   uploadedBytes: number
@@ -98,6 +99,7 @@ export function useUnifiedUpload() {
         filename: file.name,
         size: file.size,
         contentType: file.type || 'application/octet-stream',
+        allowRaw: false,
         status: 'ready',
         progress: 0,
         uploadedBytes: 0,
@@ -115,6 +117,11 @@ export function useUnifiedUpload() {
     }
     queue.value = [...queue.value, ...additions]
     return rejected
+  }
+
+  function setAllowRaw(localId: string, allowRaw: boolean): void {
+    const item = queue.value.find((candidate) => candidate.localId === localId)
+    if (item?.status === 'ready') patch(localId, { allowRaw })
   }
 
   async function uploadItem(localId: string): Promise<void> {
@@ -136,6 +143,7 @@ export function useUnifiedUpload() {
               filename: item.filename,
               size: item.size,
               content_type: item.contentType,
+              ...(item.allowRaw ? { allow_raw: true } : {}),
             },
             item.localId,
           )
@@ -264,6 +272,7 @@ export function useUnifiedUpload() {
     activeId,
     readyCount,
     addFiles,
+    setAllowRaw,
     uploadItem,
     startAll,
     selectMode,

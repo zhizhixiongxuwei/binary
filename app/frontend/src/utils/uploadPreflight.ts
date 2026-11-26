@@ -31,7 +31,7 @@ export const inputCategoryAccept: Record<InputCategory, string | undefined> = {
   // native picker select them; preflightUploadFile still validates their contents.
   binary: undefined,
   archive:
-    '.zip,.7z,.rar,.tar,.tgz,.gz,.xz,.deb,.rpm,.iso,.ext4,.img,application/zip,application/x-7z-compressed,application/x-rar-compressed,application/x-tar,application/gzip,application/x-iso9660-image',
+    '.zip,.7z,.rar,.tar,.tgz,.gz,.xz,.deb,.rpm,.iso,.ext4,.img,.msi,.dmg,.pkg,.lha,.lzh,.chm,.lzo,.ubi,.cab,application/zip,application/x-7z-compressed,application/x-rar-compressed,application/x-tar,application/gzip,application/x-iso9660-image',
   container: '.tar,application/x-tar,application/octet-stream',
 }
 
@@ -113,7 +113,7 @@ function detectHead(bytes: Uint8Array): MagicMatch | null {
     startsWith(bytes, [0x50, 0x4b, 0x07, 0x08])
   ) {
     return {
-      format: 'ZIP / JAR / APK',
+      format: 'ZIP / JAR / WAR / APK',
       allowedCategories: ['binary', 'archive'],
     }
   }
@@ -139,14 +139,18 @@ function detectHead(bytes: Uint8Array): MagicMatch | null {
     return { format: 'ZSTD', allowedCategories: [], supported: false }
   }
   if (asciiAt(bytes, 0, 'MSCF')) {
-    return { format: 'CAB', allowedCategories: [], supported: false }
+    return bytes.length >= 36
+      ? { format: 'CAB', allowedCategories: ['archive'] }
+      : { format: 'CAB', allowedCategories: [], supported: false }
   }
   if (
     asciiAt(bytes, 0, '070701') ||
     asciiAt(bytes, 0, '070702') ||
     asciiAt(bytes, 0, '070707')
   ) {
-    return { format: 'CPIO', allowedCategories: [], supported: false }
+    return bytes.length >= 76
+      ? { format: 'CPIO', allowedCategories: ['archive'] }
+      : { format: 'CPIO', allowedCategories: [], supported: false }
   }
   if (asciiAt(bytes, 0, '!<arch>\n')) {
     return asciiAt(bytes, 8, 'debian-binary')
@@ -177,6 +181,11 @@ function detectHead(bytes: Uint8Array): MagicMatch | null {
       format: 'TAR / Docker / OCI',
       allowedCategories: ['archive', 'container'],
     }
+  }
+  // Check only the record prefix so extensionless inputs can reach the server's
+  // full record, checksum and EOF validation.
+  if (/^:[0-9a-f]{8}/i.test(new TextDecoder().decode(bytes.subarray(0, 12)))) {
+    return { format: 'Intel HEX', allowedCategories: ['binary'] }
   }
   return null
 }
@@ -225,7 +234,7 @@ export async function preflightUploadFile(
     detectHead(head) ??
     (hasZipEndRecord(tail)
       ? {
-          format: 'ZIP / JAR / APK',
+          format: 'ZIP / JAR / WAR / APK',
           allowedCategories: ['binary', 'archive'] as const,
         }
       : null)

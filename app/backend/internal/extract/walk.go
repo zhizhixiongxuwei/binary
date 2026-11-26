@@ -70,6 +70,22 @@ func Walk(ctx context.Context, filename, sourceName, format string, maxEntries i
 		return walkISO9660(ctx, filename, maxEntries, visit)
 	case "ext4":
 		return walkEXT4(ctx, filename, maxEntries, visit)
+	case "msi", "cab", "xar", "pkg", "dmg", "lha", "chm", "cpio", "hfs", "apfs":
+		return walkToolArchive(ctx, filename, maxEntries, visit)
+	case "lzop":
+		return walkLZOP(ctx, filename, sourceName, visit)
+	case "android-boot-image":
+		return walkAndroidBoot(ctx, filename, maxEntries, visit)
+	case "android-vendor-boot-image":
+		return walkAndroidVendorBoot(ctx, filename, maxEntries, visit)
+	case "android-sparse-image":
+		return walkAndroidSparse(ctx, filename, visit)
+	case "android-ota-payload":
+		return walkOTAPayload(ctx, filename, maxEntries, visit)
+	case "linux-kernel-image":
+		return walkLinuxKernel(ctx, filename, visit)
+	case "ubi-image":
+		return walkUBI(ctx, filename, maxEntries, visit)
 	default:
 		return fmt.Errorf("unsupported archive format %q", format)
 	}

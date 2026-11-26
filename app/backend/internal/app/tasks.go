@@ -79,7 +79,7 @@ type taskListOptions struct {
 
 const taskRunsQuery = `SELECT id, kind, status, subject_type, subject_id, result_quality,
         tool_name, tool_version, ruleset_version, error_code, error_message, created_at, started_at, completed_at, request
-        FROM runs WHERE task_id = ? ORDER BY created_at DESC LIMIT 100`
+        FROM runs WHERE task_id = ? AND kind <> 'binary_compare' ORDER BY created_at DESC LIMIT 100`
 
 type taskRunRowScanner interface {
 	Scan(dest ...any) error

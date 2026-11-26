@@ -43,6 +43,18 @@ const routes: RouteRecordRaw[] = [
         redirect: { name: 'tasks', query: { analysis_mode: 'archive' } },
       },
       {
+        path: 'alerts',
+        name: 'alerts',
+        component: () => import('@/views/AlertCenterView.vue'),
+        meta: { title: '告警中心' },
+      },
+      {
+        path: 'upload-credentials',
+        name: 'upload-credentials',
+        component: () => import('@/views/UploadCredentialsView.vue'),
+        meta: { title: '自动上传', roles: ['administrator', 'operator'] },
+      },
+      {
         path: 'change-password',
         name: 'change-password',
         component: () => import('@/views/ChangePasswordView.vue'),

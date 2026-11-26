@@ -29,6 +29,8 @@ import type {
   TaskEventMessage,
 } from '@/api/types'
 import StatePanel from '@/components/common/StatePanel.vue'
+import BinaryComparisonPanel from '@/components/tasks/BinaryComparisonPanel.vue'
+import DeepScanPanel from '@/components/tasks/DeepScanPanel.vue'
 import DecompileProjectPanel from '@/components/tasks/decompile-projects/DecompileProjectPanel.vue'
 import FileTreePanel from '@/components/tasks/FileTreePanel.vue'
 import SampleRetentionNotice from '@/components/tasks/SampleRetentionNotice.vue'
@@ -277,6 +279,23 @@ const isCreator = computed(
     task.value !== null &&
     session.user.id === task.value.creator_id,
 )
+const canShowComparison = computed(() => {
+  const source = task.value
+  const size = source?.size_bytes ?? 0
+  return !isDemoMode && isCreator.value && source?.analysis_mode === 'binary'
+    && source.status === 'SUCCEEDED' && size > 0 && size <= 2 * 1024 ** 3
+})
+const deepScanFormats = new Set([
+  'pe', 'pe32', 'pe32+', 'elf', 'elf32', 'elf64', 'jar', 'war', 'ear', 'apk',
+  'zip', '7z', 'rar', 'tar', 'gzip', 'xz', 'deb', 'rpm', 'iso9660', 'ext4',
+  'lzop', 'lha', 'chm', 'msi', 'cab', 'xar', 'pkg', 'dmg', 'cpio', 'hfs', 'apfs',
+  'android-boot-image', 'android-vendor-boot-image', 'android-sparse-image', 'android-ota', 'android-ota-payload', 'linux-kernel-image', 'ubi-image',
+])
+const deepScanTarget = computed(() => {
+  const node = analysisTarget.value
+  return !isDemoMode && isCreator.value && !sampleDeleted.value && node?.node_type === 'file'
+    && deepScanFormats.has(node.format.toLowerCase()) ? node : null
+})
 const taskEventsEnabled = computed(
   () => !isDemoMode && !loading.value && task.value?.id === props.taskId,
 )
@@ -994,6 +1013,21 @@ function handleReportState(state: TaskResultState): void {
       @decompile-completed="handleDecompileCompleted"
       />
     </component>
+
+    <BinaryComparisonPanel
+      v-if="canShowComparison"
+      :key="task.id"
+      :task-id="task.id"
+      :can-submit="session.hasRole(['administrator', 'operator'])"
+    />
+    <DeepScanPanel
+      v-if="deepScanTarget"
+      :key="deepScanTarget.id"
+      :task-id="task.id"
+      :file-id="deepScanTarget.id"
+      :path="deepScanTarget.logical_path"
+      :can-submit="session.hasRole(['administrator', 'operator'])"
+    />
 
     <TaskDetailTabs v-model:active-tab="activeDetailTab">
       <template #progress>

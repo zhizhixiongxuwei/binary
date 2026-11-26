@@ -38,6 +38,13 @@ describe('preflightUploadFile', () => {
     expect(result).toEqual({ accepted: true })
   })
 
+  it('adds an unrecognized BIN to the unified queue without assigning a format', async () => {
+    const result = await preflightUploadFile(
+      binaryFile('firmware.bin', [0x01, 0x00, 0x80, 0x00], 'application/octet-stream'),
+    )
+    expect(result).toEqual({ accepted: true })
+  })
+
   it('still rejects explicitly known unsupported signatures in unified mode', async () => {
     const result = await preflightUploadFile(
       binaryFile(
@@ -82,6 +89,18 @@ describe('preflightUploadFile', () => {
     expect(result).toEqual({
       accepted: false,
       message: 'notes.txt：无法识别为当前支持的二进制格式',
+    })
+  })
+
+  it('routes extensionless Intel HEX to binary intake for server validation', async () => {
+    const file = new File(['\ufeff:020010001234a8\r\n:00000001FF\r\n'], 'firmware')
+    await expect(preflightUploadFile(file, 'binary')).resolves.toEqual({
+      accepted: true,
+      detectedFormat: 'Intel HEX',
+    })
+    await expect(preflightUploadFile(file, 'archive')).resolves.toMatchObject({
+      accepted: false,
+      detectedFormat: 'Intel HEX',
     })
   })
 

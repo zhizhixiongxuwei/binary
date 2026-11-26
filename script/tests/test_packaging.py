@@ -106,10 +106,15 @@ class PackagingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="binary packaging test ")
         self.addCleanup(self.temp.cleanup)
-        self.repo = Path(self.temp.name) / "source with spaces"
+        self.repo = Path(self.temp.name).resolve() / "source with spaces"
         self.repo.mkdir()
         shutil.copyfile(REPO / "docker-compose.yml", self.repo / "docker-compose.yml")
         shutil.copytree(REPO / "deploy/delivery", self.repo / "deploy/delivery")
+        (self.repo / "script/ops").mkdir(parents=True)
+        shutil.copyfile(REPO / "script/ops/upload-binary.py", self.repo / "script/ops/upload-binary.py")
+        for path in ("script/tools/export-ida-snippet.py", "app/backend/tools/ghidra/ExportPseudoC.java"):
+            (self.repo / path).parent.mkdir(parents=True)
+            shutil.copyfile(REPO / path, self.repo / path)
         (self.repo / "deploy/docker").mkdir(parents=True)
         shutil.copyfile(REPO / "deploy/docker/images.lock.env", self.repo / "deploy/docker/images.lock.env")
         source = (REPO / "deploy/delivery/common/package.env").read_text(encoding="utf-8")
@@ -139,6 +144,9 @@ class PackagingTests(unittest.TestCase):
             content = (bundle / relative).read_bytes()
             self.assertEqual(hashlib.sha256(content).hexdigest(), expected, relative)
         self.assertIn("docker-compose.yml", files)
+        self.assertIn("cli/upload-binary.py", files)
+        self.assertIn("cli/export-ida-snippet.py", files)
+        self.assertIn("cli/ExportPseudoC.java", files)
         self.assertIn("manifests/images.json", files)
         self.assertFalse(any(name.startswith("data/") for name in files))
 

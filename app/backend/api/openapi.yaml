@@ -3,6 +3,185 @@ info:
   title: BinaryScan API
   version: 0.1.0
 paths:
+  /api/v1/upload-credentials:
+    get:
+      description: Lists upload credential metadata owned by the current user. Secrets are returned at creation only.
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Credential metadata list }
+    post:
+      description: Creates a revocable credential restricted to the automation upload API.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                expiryDays: { type: integer, minimum: 1, maximum: 90, default: 30 }
+      responses:
+        "201": { description: Credential metadata and the one-time bearer token }
+        "409": { description: Active credential limit reached }
+  /api/v1/upload-credentials/{credentialID}:
+    delete:
+      description: Revokes a credential owned by the authenticated user.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: credentialID, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/CSRFToken"
+      responses:
+        "204": { description: Revoked }
+        "404": { description: No such credential for this user }
+  /api/v1/automation/uploads:
+    post:
+      description: The resumable upload creation contract for a scoped upload credential. The body and response match the browser upload operation.
+      security: [{ uploadBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, size]
+              properties:
+                filename: { type: string }
+                size: { type: integer, format: int64, minimum: 1 }
+                content_type: { type: string }
+                allow_raw: { type: boolean }
+      responses:
+        "200": { description: Existing upload returned }
+        "201": { description: Upload session created }
+        "413": { description: File exceeds the server upload limit }
+  /api/v1/automation/uploads/{uploadID}:
+    get:
+      description: Retrieves a resumable upload owned by the bearer credential's user.
+      security: [{ uploadBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UploadID"
+      responses:
+        "200": { description: Current upload state }
+  /api/v1/automation/uploads/{uploadID}/parts/{partNumber}:
+    put:
+      description: Adds a part with the same range and checksum validation as the browser upload API.
+      security: [{ uploadBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UploadID"
+        - { name: partNumber, in: path, required: true, schema: { type: integer, minimum: 1 } }
+        - { name: Content-Range, in: header, required: true, schema: { type: string } }
+        - { name: X-Chunk-SHA256, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "204": { description: Part received or already present }
+  /api/v1/automation/uploads/{uploadID}/complete:
+    post:
+      description: Verifies, assembles and detects a fully uploaded sample.
+      security: [{ uploadBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UploadID"
+      responses:
+        "200": { description: Completed upload and SHA-256 }
+        "409": { description: Parts missing or assembly already in progress }
+        "422": { description: Unsupported or malformed sample }
+  /api/v1/automation/uploads/{uploadID}/tasks:
+    post:
+      description: Creates or retrieves the task for the chosen analysis mode.
+      security: [{ uploadBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UploadID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [analysis_mode]
+              properties:
+                analysis_mode: { type: string, enum: [binary, archive, container] }
+      responses:
+        "200": { description: Existing upload analysis task }
+        "201": { description: Analysis task created }
+  /api/v1/automation/tasks/{taskID}:
+    get:
+      description: Returns only input processing status and format for a task owned by the credential's user.
+      security: [{ uploadBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+      responses:
+        "200": { description: Task status }
+  /api/v1/alert-policies:
+    get:
+      description: Lists the current revisions of the user's alert policies.
+      security: [{ sessionCookie: [] }]
+      responses:
+        "200": { description: Current policies }
+    post:
+      description: Creates a policy for publication-time evaluation on this user's tasks.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        $ref: "#/components/requestBodies/AlertPolicyInput"
+      responses:
+        "201": { description: Policy and revision created }
+  /api/v1/alert-policies/{policyID}:
+    put:
+      description: Creates a policy revision. The input version must match the current version.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: policyID, in: path, required: true, schema: { type: string, format: uuid } }
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        $ref: "#/components/requestBodies/AlertPolicyInput"
+      responses:
+        "200": { description: Policy updated }
+        "409": { description: Stale policy revision }
+  /api/v1/alert-policies/preview:
+    post:
+      description: Evaluates a draft definition against existing results for an owned task.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [taskId, definition]
+              properties:
+                taskId: { type: string, format: uuid }
+                definition: { $ref: "#/components/schemas/AlertPolicyDefinition" }
+      responses:
+        "200": { description: Matched, no match, or insufficient data, with evidence when available }
+  /api/v1/alerts:
+    get:
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: state, in: query, schema: { type: string, enum: [matched, no_match, insufficient_data], default: matched } }
+        - { name: before, in: query, schema: { type: string } }
+      responses:
+        "200": { description: Alert evaluation history and next cursor }
+  /api/v1/alerts/{alertID}/ack:
+    post:
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { name: alertID, in: path, required: true, schema: { type: string } }
+        - $ref: "#/components/parameters/CSRFToken"
+      responses:
+        "204": { description: Acknowledged }
   /healthz:
     get:
       responses:
@@ -350,6 +529,10 @@ paths:
                 filename: { type: string, minLength: 1, maxLength: 512 }
                 size: { type: integer, format: int64, minimum: 1 }
                 content_type: { type: string, minLength: 1, maxLength: 128 }
+                allow_raw:
+                  type: boolean
+                  default: false
+                  description: Accept data with an unrecognized format as raw binary after content detection. Malformed recognized formats still fail validation.
       responses:
         "201":
           description: Upload session created
@@ -527,6 +710,165 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/TaskDetailResponse" }
         "404": { description: Task not found }
+  /api/v1/tasks/{taskID}/comparison-candidates:
+    get:
+      description: Lists up to 30 recent eligible binary tasks owned by the caller, excluding the source task. Both samples must be ready and at most 2 GiB.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+        - in: query
+          name: q
+          schema: { type: string, maxLength: 512 }
+          description: Optional literal substring of the task name.
+      responses:
+        "200":
+          description: Matching candidate tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, displayName, sizeBytes]
+                      properties:
+                        id: { type: string, format: uuid }
+                        displayName: { type: string }
+                        sizeBytes: { type: integer, format: int64 }
+        "404": { description: Source sample is unavailable }
+  /api/v1/tasks/{taskID}/comparisons:
+    get:
+      description: Lists up to 30 recent byte-level candidate results launched by the source task owner. Batch runs include the batch ID, original candidate position, and total number of candidates.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+      responses:
+        "200":
+          description: Comparison history and available results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/BinaryComparisonRun" }
+    post:
+      description: Queues independent byte comparisons of one source against one or up to 20 binary tasks owned by the caller. An unavailable target rejects the batch before any runs are created. To retry one failed target, submit that target with a new idempotency key.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+        - $ref: "#/components/parameters/CSRFToken"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [targetTaskId]
+                  properties:
+                    targetTaskId: { type: string, format: uuid }
+                - type: object
+                  additionalProperties: false
+                  required: [targetTaskIds]
+                  properties:
+                    targetTaskIds:
+                      type: array
+                      minItems: 1
+                      maxItems: 20
+                      uniqueItems: true
+                      items: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Comparison queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BinaryComparisonSubmission" }
+        "200":
+          description: Existing comparison returned for the submitted key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BinaryComparisonSubmission" }
+        "400": { description: Invalid task IDs, body, or idempotency key }
+        "404": { description: Source or target sample is unavailable }
+        "409": { description: The same idempotency key was used for a different comparison request }
+  /api/v1/tasks/{taskID}/code-comparison-projects:
+    get:
+      description: Searches the caller's published Ghidra profiles. Supplying projectId returns up to 100 matching functions for that project.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+        - in: query
+          name: projectId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: q
+          schema: { type: string, maxLength: 512 }
+      responses:
+        "200":
+          description: Published projects or matching function addresses
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/CodeComparisonProject" }
+        "404": { description: Task or verified Ghidra profile is unavailable }
+  /api/v1/tasks/{taskID}/code-comparisons:
+    get:
+      description: Lists up to 30 completed code comparisons for the source task owner.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+      responses:
+        "200":
+          description: Stored comparison metrics and function evidence
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/CodeComparisonRecord" }
+        "404": { description: Task is unavailable to the caller }
+    post:
+      description: Compares normalized instruction sequences from IDA, Ghidra, or a verified published Ghidra project. Results store metrics and match evidence.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+        - $ref: "#/components/parameters/CSRFToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [source, target]
+              properties:
+                source: { $ref: "#/components/schemas/CodeComparisonInput" }
+                target: { $ref: "#/components/schemas/CodeComparisonInput" }
+      responses:
+        "201":
+          description: Code comparison completed and recorded
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CodeComparisonRecord" }
+        "400": { description: Invalid request or JSON exceeds the body limit }
+        "404": { description: Task or verified Ghidra profile is unavailable }
+        "422": { description: Invalid input, too few decoded instructions, or incompatible declared architectures }
   /api/v1/tasks/{taskID}/findings:
     get:
       security: [{ sessionCookie: [] }]
@@ -564,6 +906,33 @@ paths:
         "200": { description: Existing idempotent image job returned }
         "404": { description: File not found }
         "422": { description: File is not a supported container image archive }
+  /api/v1/tasks/{taskID}/files/{fileID}/deep-scan:
+    get:
+      description: >-
+        Read the most recent deep scan for an owned file. Component and advisory coverage are explicit in the result.
+        Managed PE members can include clrAssembly and clrAssemblyRefs with assembly versions, cultures, and public key tokens.
+        clrMetadataPartial marks unavailable or bounded CLR metadata.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+        - $ref: "#/components/parameters/FileID"
+      responses:
+        "200": { description: Most recent run or null }
+        "404": { description: File not available to the caller }
+        "422": { description: Format has no deep scan workflow }
+    post:
+      description: Queue a bounded read-only inventory scan of the file and supported nested members.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/TaskID"
+        - $ref: "#/components/parameters/FileID"
+        - $ref: "#/components/parameters/CSRFToken"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "201": { description: Deep scan queued }
+        "200": { description: Existing run returned for the submitted key }
+        "404": { description: File not available to the caller }
+        "422": { description: Format has no deep scan workflow }
   /api/v1/tasks/{taskID}/files/{fileID}/decompile:
     post:
       description: Manually routes a file to exactly one Native, JVM/Android or PYC decompiler.
@@ -910,6 +1279,9 @@ paths:
               example: { error: report_storage_corrupt }
 components:
   securitySchemes:
+    uploadBearer:
+      type: http
+      scheme: bearer
     sessionCookie:
       type: apiKey
       in: cookie
@@ -970,7 +1342,189 @@ components:
       name: userID
       required: true
       schema: { type: string, format: uuid }
+  requestBodies:
+    AlertPolicyInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, enabled, definition]
+            properties:
+              name: { type: string, maxLength: 120 }
+              enabled: { type: boolean }
+              version: { type: integer }
+              definition: { $ref: "#/components/schemas/AlertPolicyDefinition" }
   schemas:
+    AlertPolicyDefinition:
+      type: object
+      required: [scope, rule]
+      properties:
+        scope: { type: string, enum: [task, component] }
+        rule: { $ref: "#/components/schemas/AlertPolicyRule" }
+    AlertPolicyRule:
+      type: object
+      required: [op]
+      properties:
+        op: { type: string, enum: [all, any, not, eq, contains, atLeast, exists] }
+        field: { type: string }
+        value: { type: string }
+        children:
+          type: array
+          items: { $ref: "#/components/schemas/AlertPolicyRule" }
+    BinaryComparisonRef:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+    BinaryComparisonSubmission:
+      oneOf:
+        - $ref: "#/components/schemas/BinaryComparisonRef"
+        - type: object
+          required: [batchId, items]
+          properties:
+            batchId: { type: string, format: uuid }
+            items:
+              type: array
+              items:
+                type: object
+                required: [id, targetTaskId]
+                properties:
+                  id: { type: string, format: uuid }
+                  targetTaskId: { type: string, format: uuid }
+    BinaryComparisonRun:
+      type: object
+      required: [id, targetTaskId, targetName, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        targetTaskId: { type: string, format: uuid }
+        targetName: { type: string }
+        status: { type: string }
+        createdAt: { type: string, format: date-time }
+        errorCode: { type: string }
+        batchId: { type: string, format: uuid }
+        batchPosition: { type: integer, minimum: 1, description: One-based position in the submitted candidate list. }
+        batchSize: { type: integer, minimum: 1, maximum: 20 }
+        result:
+          type: object
+          required: [version, source, target, identical, matchedBytes, sourceCoverage, targetCoverage, matches]
+          properties:
+            version: { type: string }
+            source: { $ref: "#/components/schemas/BinaryComparisonInput" }
+            target: { $ref: "#/components/schemas/BinaryComparisonInput" }
+            identical: { type: boolean }
+            matchedBytes: { type: integer, format: int64 }
+            sourceCoverage: { type: number, minimum: 0, maximum: 1 }
+            targetCoverage: { type: number, minimum: 0, maximum: 1 }
+            intelHex:
+              type: object
+              description: Address-aligned coverage for decoded Intel HEX data records when both inputs are Intel HEX.
+              properties:
+                status: { type: string, enum: [complete, address_budget, conflicting_address, no_data_records, unavailable] }
+                sourceBytes: { type: integer, format: int64 }
+                targetBytes: { type: integer, format: int64 }
+                matchedBytes: { type: integer, format: int64 }
+                sourceCoverage: { type: number, minimum: 0, maximum: 1 }
+                targetCoverage: { type: number, minimum: 0, maximum: 1 }
+            matches:
+              type: array
+              maxItems: 32
+              items:
+                type: object
+                required: [sourceOffset, targetOffset, sizeBytes]
+                properties:
+                  sourceOffset: { type: integer, format: int64 }
+                  targetOffset: { type: integer, format: int64 }
+                  sizeBytes: { type: integer }
+    BinaryComparisonInput:
+      type: object
+      required: [sizeBytes, sha256]
+      properties:
+        sizeBytes: { type: integer, format: int64 }
+        sha256: { $ref: "#/components/schemas/SHA256Digest" }
+    CodeComparisonInput:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [format, projectId]
+          properties:
+            format: { const: project }
+            projectId: { type: string, format: uuid }
+            entry: { type: string, maxLength: 128, description: Function entry address. Omit to compare the entire available profile. }
+        - type: object
+          additionalProperties: false
+          required: [format, tool, content]
+          properties:
+            format: { const: text }
+            tool: { type: string, enum: [ida, ghidra] }
+            architecture: { type: string, maxLength: 80 }
+            content: { type: string, description: UTF-8 disassembly text with a 2 MiB input limit. }
+        - type: object
+          additionalProperties: false
+          required: [format, tool, content]
+          properties:
+            format: { const: profile }
+            tool: { type: string, enum: [ida, ghidra] }
+            content: { type: string, description: UTF-8 native-profile-v1 JSON Lines with a 2 MiB input limit. }
+    CodeComparisonProject:
+      type: object
+      required: [id, taskId, displayName]
+      properties:
+        id: { type: string, format: uuid }
+        taskId: { type: string, format: uuid }
+        displayName: { type: string }
+        architecture: { type: string }
+        functions:
+          type: array
+          items:
+            type: object
+            required: [name, entry, partial]
+            properties:
+              name: { type: string }
+              entry: { type: string }
+              partial: { type: boolean }
+    CodeComparisonRecord:
+      type: object
+      required: [id, createdAt, result]
+      properties:
+        id: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        result:
+          type: object
+          required: [version, source, target, matchedWindows, sourceCoverage, targetCoverage, limited, matches]
+          properties:
+            version: { type: string }
+            source: { $ref: "#/components/schemas/CodeComparisonInputMetrics" }
+            target: { $ref: "#/components/schemas/CodeComparisonInputMetrics" }
+            matchedWindows: { type: integer, minimum: 0 }
+            sourceCoverage: { type: number, minimum: 0, maximum: 1 }
+            targetCoverage: { type: number, minimum: 0, maximum: 1 }
+            limited: { type: boolean }
+            matches:
+              type: array
+              maxItems: 32
+              items:
+                type: object
+                required: [sourceName, targetName, matchedWindows, sourceCoverage, targetCoverage]
+                properties:
+                  sourceName: { type: string }
+                  sourceEntry: { type: string }
+                  targetName: { type: string }
+                  targetEntry: { type: string }
+                  matchedWindows: { type: integer, minimum: 1 }
+                  sourceCoverage: { type: number, minimum: 0, maximum: 1 }
+                  targetCoverage: { type: number, minimum: 0, maximum: 1 }
+                  sourceBlocks: { type: integer }
+                  targetBlocks: { type: integer }
+    CodeComparisonInputMetrics:
+      type: object
+      required: [tool, functionCount, instructionCount, partial]
+      properties:
+        tool: { type: string, enum: [ida, ghidra] }
+        architecture: { type: string }
+        functionCount: { type: integer }
+        instructionCount: { type: integer }
+        partial: { type: boolean }
     CheckerRuleSelection:
       type: [object, "null"]
       description: Immutable run selection; null means legacy selection was not recorded
@@ -1124,6 +1678,7 @@ components:
         id: { type: string, format: uuid }
         filename: { type: string, minLength: 1, maxLength: 512 }
         content_type: { type: string, minLength: 1, maxLength: 128 }
+        allow_raw: { type: boolean, default: false }
         part_size: { type: integer, format: int64, minimum: 1 }
         sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
         size_bytes: { type: integer, format: int64, minimum: 0 }

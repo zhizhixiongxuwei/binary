@@ -209,6 +209,9 @@ func (s *taskService) purgeTask(ctx context.Context, tx *sql.Tx, taskID string) 
 		 SELECT 'blob', e.blob_id FROM archive_entries e JOIN runs r ON r.id = e.import_run_id
 		 WHERE r.task_id = ? AND e.blob_id IS NOT NULL`,
 		`INSERT IGNORE INTO task_cleanup_queue (kind, target)
+		 SELECT 'blob', c.target_blob_id FROM binary_comparisons c JOIN runs r ON r.id = c.run_id
+		 WHERE r.task_id = ?`,
+		`INSERT IGNORE INTO task_cleanup_queue (kind, target)
 		 SELECT 'path', CONCAT('projects/', source_kind, '/', root_storage_key) FROM source_projects WHERE task_id = ?`,
 		`INSERT IGNORE INTO task_cleanup_queue (kind, target)
 		 SELECT 'path', CONCAT('reports/archive-bundles/', id) FROM runs WHERE task_id = ?`,
@@ -272,8 +275,9 @@ func (s *taskService) purgeUnusedBlob(ctx context.Context, tx *sql.Tx, blobID st
 		EXISTS(SELECT 1 FROM uploads WHERE blob_id = ?) OR
 		EXISTS(SELECT 1 FROM file_nodes WHERE blob_id = ?) OR
 		EXISTS(SELECT 1 FROM archive_entries WHERE blob_id = ?) OR
-		EXISTS(SELECT 1 FROM source_projects WHERE input_blob_id = ?)`,
-		blobID, blobID, blobID, blobID, blobID).Scan(&referenced); err != nil {
+		EXISTS(SELECT 1 FROM source_projects WHERE input_blob_id = ?) OR
+		EXISTS(SELECT 1 FROM binary_comparisons WHERE target_blob_id = ?)`,
+		blobID, blobID, blobID, blobID, blobID, blobID).Scan(&referenced); err != nil {
 		return err
 	}
 	if referenced {

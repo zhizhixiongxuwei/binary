@@ -37,6 +37,7 @@ type createUploadRequest struct {
 	Filename    string `json:"filename"`
 	Size        int64  `json:"size"`
 	ContentType string `json:"content_type"`
+	AllowRaw    bool   `json:"allow_raw"`
 }
 
 type createUploadTaskRequest struct {
@@ -53,6 +54,7 @@ type uploadRecord struct {
 	CreatedBy         uint64
 	OriginalName      string
 	ContentType       string
+	AllowRaw          bool
 	InputCategory     string
 	DeclaredSize      int64
 	ReceivedSize      int64
@@ -74,6 +76,7 @@ type uploadSessionResponse struct {
 	ID               string                   `json:"id"`
 	Filename         string                   `json:"filename"`
 	ContentType      string                   `json:"content_type"`
+	AllowRaw         bool                     `json:"allow_raw,omitempty"`
 	PartSize         int64                    `json:"part_size"`
 	SHA256           string                   `json:"sha256,omitempty"`
 	SizeBytes        *int64                   `json:"size_bytes,omitempty"`
@@ -126,7 +129,7 @@ type uploadValidationFailure struct {
 
 func (e *uploadValidationFailure) Error() string { return e.message }
 
-// createUpload 创建有期限的分片会话。Idempotency-Key 与“文件名、声明大小、内容类型”共同定义请求意图：
+// createUpload 创建有期限的分片会话。Idempotency-Key 与“文件名、声明大小、内容类型、是否接受原始二进制”共同定义请求意图：
 // 同一用户以相同意图重放会得到原会话，复用同一键提交不同意图则返回冲突。
 func (s *taskService) createUpload(c *gin.Context) {
 	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
@@ -166,7 +169,7 @@ func (s *taskService) createUpload(c *gin.Context) {
 		return
 	} else if found {
 		if existing.OriginalName != name || existing.DeclaredSize != request.Size ||
-			existing.ContentType != contentType {
+			existing.ContentType != contentType || existing.AllowRaw != request.AllowRaw {
 			c.JSON(http.StatusConflict, gin.H{"error": "upload_conflict"})
 			return
 		}
@@ -181,15 +184,15 @@ func (s *taskService) createUpload(c *gin.Context) {
 	}
 	expiresAt := time.Now().UTC().Add(uploadSessionTTL)
 	_, err = s.db.ExecContext(c, `INSERT INTO uploads
-		(id, created_by, original_name, content_type, input_category, declared_size, received_size,
+		(id, created_by, original_name, content_type, allow_raw, input_category, declared_size, received_size,
 			 status, idempotency_key, validation_status, expires_at)
-		VALUES (?, ?, ?, ?, NULL, ?, 0, 'open', ?, 'pending', ?)`,
-		uploadID, user.ID, name, contentType, request.Size, idempotencyKey, expiresAt)
+		VALUES (?, ?, ?, ?, ?, NULL, ?, 0, 'open', ?, 'pending', ?)`,
+		uploadID, user.ID, name, contentType, request.AllowRaw, request.Size, idempotencyKey, expiresAt)
 	if err != nil {
 		// 并发重试可能先完成幂等键的唯一索引写入；重新读取并比较完整意图后即可安全返回其结果。
 		if existing, found, queryErr := s.loadUploadByIdempotency(c, user.ID, idempotencyKey); queryErr == nil && found {
 			if existing.OriginalName == name && existing.DeclaredSize == request.Size &&
-				existing.ContentType == contentType {
+				existing.ContentType == contentType && existing.AllowRaw == request.AllowRaw {
 				s.writeUploadSession(c, existing, http.StatusOK)
 				return
 			}
@@ -200,7 +203,7 @@ func (s *taskService) createUpload(c *gin.Context) {
 		return
 	}
 	record := uploadRecord{ID: uploadID, CreatedBy: user.ID, OriginalName: name, ContentType: contentType,
-		DeclaredSize: request.Size, Status: "open",
+		AllowRaw: request.AllowRaw, DeclaredSize: request.Size, Status: "open",
 		ValidationStatus: "pending", ExpiresAt: expiresAt, CreatedAt: time.Now().UTC()}
 	c.Set("auditObjectID", record.ID)
 	s.writeUploadSession(c, record, http.StatusCreated)
@@ -593,10 +596,10 @@ func (s *taskService) completeUpload(c *gin.Context) {
 		return
 	}
 	blobPath := filepath.Join(s.storageRoot, "blobs", filepath.FromSlash(blob.StorageKey))
-	detected, err := filetype.Detect(blobPath, record.OriginalName)
+	detected, err := filetype.DetectWithRaw(blobPath, record.OriginalName, record.AllowRaw)
 	if err != nil {
 		if errors.Is(err, filetype.ErrInvalidInput) {
-			// 归档元数据损坏属于输入本身不可用，记录为终态校验失败，而不是可重试的服务故障。
+			// 已识别格式的结构损坏以终态校验失败记录，包括接受原始二进制的上传。
 			detected = filetype.Result{Format: "unknown"}
 		} else {
 			slog.Error("server-side upload detection failed", "request_id", c.GetString("requestID"),
@@ -1010,8 +1013,8 @@ func (s *taskService) finalizeUpload(
 	if _, err := tx.ExecContext(ctx, `INSERT INTO audit_logs
 		(actor_user_id, action, object_type, object_id, request_id, client_ip, outcome, details)
 		VALUES (?, 'upload.complete', 'upload', ?, ?, ?, 'success',
-		JSON_OBJECT('detectedCategory', ?, 'detectedFormat', ?))`, record.CreatedBy,
-		record.ID, ctx.GetString("requestID"), ctx.ClientIP(), detected.Category, detected.Format); err != nil {
+		JSON_OBJECT('detectedCategory', ?, 'detectedFormat', ?, 'allowRaw', ?))`, record.CreatedBy,
+		record.ID, ctx.GetString("requestID"), ctx.ClientIP(), detected.Category, detected.Format, record.AllowRaw); err != nil {
 		return uploadRecord{}, nil, fmt.Errorf("audit upload completion: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1043,7 +1046,7 @@ func (s *taskService) buildUploadSession(ctx context.Context, record uploadRecor
 	if err != nil {
 		return uploadSessionResponse{}, err
 	}
-	response := uploadSessionResponse{ID: record.ID, Filename: record.OriginalName, ContentType: record.ContentType,
+	response := uploadSessionResponse{ID: record.ID, Filename: record.OriginalName, ContentType: record.ContentType, AllowRaw: record.AllowRaw,
 		PartSize: uploadPartSize, Status: uploadAPIStatus(record),
 		UploadedParts: parts, ExpiresAt: record.ExpiresAt, InputCategory: record.InputCategory,
 		ValidationStatus: record.ValidationStatus, DetectedCategory: record.DetectedCategory.String,
@@ -1130,7 +1133,7 @@ func (s *taskService) writeUploadStateError(c *gin.Context, record uploadRecord)
 func (s *taskService) loadOwnedUpload(
 	ctx *gin.Context, uploadID string, userID uint64, lock bool,
 ) (uploadRecord, bool, error) {
-	query := `SELECT id, created_by, original_name, content_type, input_category, declared_size,
+	query := `SELECT id, created_by, original_name, content_type, allow_raw, input_category, declared_size,
 		received_size, status, blob_id, validation_status, detected_category, detected_format,
 		validation_error, expires_at, assembly_started_at, assembly_token, created_at, completed_at, idempotency_key
 		FROM uploads WHERE id = ? AND created_by = ?`
@@ -1141,7 +1144,7 @@ func (s *taskService) loadOwnedUpload(
 	var contentType, inputCategory, validationStatus sql.NullString
 	var expiresAt sql.NullTime
 	err := s.db.QueryRowContext(ctx, query, uploadID, userID).Scan(&record.ID, &record.CreatedBy,
-		&record.OriginalName, &contentType, &inputCategory, &record.DeclaredSize,
+		&record.OriginalName, &contentType, &record.AllowRaw, &inputCategory, &record.DeclaredSize,
 		&record.ReceivedSize, &record.Status, &record.BlobID, &validationStatus,
 		&record.DetectedCategory, &record.DetectedFormat, &record.ValidationError, &expiresAt,
 		&record.AssemblyStartedAt, &record.AssemblyToken, &record.CreatedAt, &record.CompletedAt,

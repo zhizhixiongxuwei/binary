@@ -439,6 +439,14 @@ func (r *Repository) WithFence(ctx context.Context, claim Claim, apply func(*sql
         WHERE id = ?`, claim.RunID); err != nil {
 		return fmt.Errorf("mark run %s publication complete: %w", claim.RunID, err)
 	}
+	switch claim.Kind {
+	case KindTrivyScan, KindDeepScan, KindCCheck, KindJavaCheck, KindPythonCheck:
+		if _, err := tx.ExecContext(ctx, `INSERT INTO alert_events (run_id, created_at)
+			SELECT id, published_at FROM runs WHERE id = ?
+			ON DUPLICATE KEY UPDATE run_id = alert_events.run_id`, claim.RunID); err != nil {
+			return fmt.Errorf("register alert evaluation for run %s: %w", claim.RunID, err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit fenced publication: %w", err)
 	}

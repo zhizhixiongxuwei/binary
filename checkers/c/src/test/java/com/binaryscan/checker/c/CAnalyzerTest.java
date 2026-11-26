@@ -50,10 +50,13 @@ final class CAnalyzerTest {
         Set<String> actual = new CAnalyzer().analyze(new Models.SourceFile("rules.c", content)).stream()
             .map(Models.Finding::ruleId).collect(Collectors.toSet());
 
-        assertEquals(CAnalyzer.RULE_IDS, actual);
+        var baseline = new java.util.HashSet<>(CAnalyzer.RULE_IDS);
+        baseline.removeAll(LocalSafety.RULE_IDS);
+        baseline.remove(GlobalLockOrder.RULE_ID);
+        assertEquals(baseline, actual);
         // Every singleton must run without evaluating any disabled rule: the
         // emitter deliberately throws if a disabled evaluator reaches it.
-        for (String id : CAnalyzer.RULE_IDS) {
+        for (String id : baseline) {
             Set<String> selected = new CAnalyzer().analyze(new Models.SourceFile("rules.c", content), Set.of(id))
                 .stream().map(Models.Finding::ruleId).collect(Collectors.toSet());
             assertEquals(Set.of(id), selected, id);

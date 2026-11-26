@@ -196,6 +196,7 @@ function sessionValue(value: unknown, completed: boolean): UploadSession {
     [
       'filename',
       'content_type',
+      'allow_raw',
       'sha256',
       'size_bytes',
       'input_category',
@@ -238,6 +239,9 @@ function sessionValue(value: unknown, completed: boolean): UploadSession {
   }
   if (session.content_type !== undefined) {
     parsed.content_type = text(session.content_type, 'data.content_type', 128)
+  }
+  if (session.allow_raw !== undefined) {
+    parsed.allow_raw = boolean(session.allow_raw, 'data.allow_raw')
   }
   if (session.size_bytes !== undefined) {
     parsed.size_bytes = integer(session.size_bytes, 'data.size_bytes', {

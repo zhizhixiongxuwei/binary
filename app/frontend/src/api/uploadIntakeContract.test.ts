@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   parseCompletedUpload,
+  parseCreatedUploadSession,
   parseUploadAnalysisTask,
 } from '@/api/uploadIntakeContract'
 
@@ -56,5 +57,21 @@ describe('unified upload contract', () => {
       status: 'partial',
       supported: false,
     })
+  })
+
+  it('parses the raw opt-in saved on a resumable upload session', () => {
+    const session = {
+      id: uploadId,
+      filename: 'firmware.bin',
+      content_type: 'application/octet-stream',
+      part_size: 8 * 1024 * 1024,
+      status: 'created',
+      uploaded_parts: [],
+      expires_at: '2026-08-25T12:00:00Z',
+      validation_status: 'pending',
+    }
+    expect(parseCreatedUploadSession({ ...session, allow_raw: true }).allow_raw).toBe(true)
+    expect(parseCreatedUploadSession(session).allow_raw).toBeUndefined()
+    expect(() => parseCreatedUploadSession({ ...session, allow_raw: 'true' })).toThrow()
   })
 })

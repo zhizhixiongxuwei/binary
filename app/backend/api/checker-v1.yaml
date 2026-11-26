@@ -223,6 +223,23 @@ components:
           items: { type: string }
         coverage:
           $ref: "#/components/schemas/JavaCoverage"
+        lockOrders:
+          type: array
+          maxItems: 2048
+          description: Optional local C checker observations for the selected global mutex order rule.
+          items:
+            type: object
+            additionalProperties: false
+            required: [api, first, second, path, firstLine, firstColumn, line, column]
+            properties:
+              api: { enum: [c11, pthread] }
+              first: { type: string, pattern: '^DAT_[0-9a-fA-F]{4,16}$' }
+              second: { type: string, pattern: '^DAT_[0-9a-fA-F]{4,16}$' }
+              path: { type: string, maxLength: 1024 }
+              firstLine: { type: integer, minimum: 1 }
+              firstColumn: { type: integer, minimum: 1 }
+              line: { type: integer, minimum: 1 }
+              column: { type: integer, minimum: 1 }
         diagnosticDetails:
           type: array
           maxItems: 1000

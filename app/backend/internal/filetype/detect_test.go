@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +84,66 @@ func TestDetectPEAndZipApplications(t *testing.T) {
 	t.Run("JAR extension with classes", func(t *testing.T) {
 		assertDetected(t, "demo.jar", zipBody(t, map[string]string{"Fixture.class": "class candidate"}), "jar", CategoryBinary)
 	})
+	t.Run("WAR descriptor takes priority over manifest", func(t *testing.T) {
+		assertDetected(t, "renamed.jar", zipBody(t, map[string]string{
+			"META-INF/MANIFEST.MF": "Manifest-Version: 1.0\n",
+			"WEB-INF/web.xml":      "<web-app/>",
+		}), "war", CategoryBinary)
+	})
+	t.Run("WAR library without descriptor", func(t *testing.T) {
+		assertDetected(t, "renamed", zipBody(t, map[string]string{"WEB-INF/lib/sample.jar": "nested archive"}), "war", CategoryBinary)
+	})
+	t.Run("WAR class without descriptor", func(t *testing.T) {
+		assertDetected(t, "renamed", zipBody(t, map[string]string{"WEB-INF/classes/example/Servlet.class": "class candidate"}), "war", CategoryBinary)
+	})
+	t.Run("WAR empty web directory", func(t *testing.T) {
+		assertDetected(t, "renamed", zipBody(t, map[string]string{"WEB-INF/": "", "index.html": "header"}), "war", CategoryBinary)
+	})
+	t.Run("nested WEB-INF and extension are insufficient", func(t *testing.T) {
+		assertDetected(t, "demo.war", zipBody(t, map[string]string{"fixtures/WEB-INF/web.xml": "<web-app/>"}), "zip", CategoryArchive)
+	})
+}
+
+func TestDetectIntelHEX(t *testing.T) {
+	t.Parallel()
+	const eof = ":00000001FF"
+	t.Run("extended linear address and lowercase CRLF", func(t *testing.T) {
+		assertDetected(t, "extensionless", []byte(":020000040010ea\r\n:020010001234a8\r\n:0400000500100010d7\r\n"+eof), "intel-hex", CategoryBinary)
+	})
+	t.Run("extended segment address and maximum first record", func(t *testing.T) {
+		assertDetected(t, "renamed.bin", []byte("\xef\xbb\xbf:FF000000"+strings.Repeat("00", 255)+"01\r\n:020000021234B6\r\n:04000003123400565D\r\n"+eof+"\r\n"), "intel-hex", CategoryBinary)
+	})
+	t.Run("extended linear data can wrap at the 32-bit boundary", func(t *testing.T) {
+		assertDetected(t, "boundary.hex", []byte(":02000004FFFFFC\n:02FFFF001234BA\n"+eof), "intel-hex", CategoryBinary)
+	})
+	t.Run("reads beyond the initial detection window", func(t *testing.T) {
+		body := strings.Repeat(":020010001234A8\n", 3000) + eof
+		assertDetected(t, "large.hex", []byte(body), "intel-hex", CategoryBinary)
+	})
+	t.Run("text filename and colon do not identify Intel HEX", func(t *testing.T) {
+		assertDetected(t, "notes.hex", []byte(": abcdef12\n"), "unknown", "")
+	})
+	for name, fixture := range map[string]struct{ body, message string }{
+		"checksum":        {":020010001234A0\n" + eof, "checksum"},
+		"truncated":       {":0200100012A8\n" + eof, "byte count"},
+		"invalid hex":     {":02001000123ZA8\n" + eof, "hexadecimal"},
+		"reserved offset": {":020001040010E9\n" + eof, "zero offset"},
+		"control length":  {":0100000410EB\n" + eof, "data length"},
+		"unknown type":    {":00000006FA\n" + eof, "unknown record type"},
+		"missing EOF":     {strings.Repeat(":020010001234A8\n", 3000), "is missing"},
+		"duplicate EOF":   {eof + "\n" + eof, "after end-of-file"},
+		"oversize record": {":FF000000" + strings.Repeat("00", 512) + "\n" + eof, "read Intel HEX records"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), "input")
+			if err := os.WriteFile(filename, []byte(fixture.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Detect(filename, "renamed"); !errors.Is(err, ErrInvalidInput) || !strings.Contains(err.Error(), fixture.message) {
+				t.Fatalf("Detect() error = %v, want invalid input with %q", err, fixture.message)
+			}
+		})
+	}
 }
 
 func TestDetectContainerTAR(t *testing.T) {
@@ -102,7 +163,10 @@ func TestAnalysisModeCapabilities(t *testing.T) {
 		want   bool
 	}{
 		{format: "pe32", mode: AnalysisModeBinary, want: true},
+		{format: "intel-hex", mode: AnalysisModeBinary, want: true},
+		{format: "intel-hex", mode: AnalysisModeArchive, want: false},
 		{format: "jar", mode: AnalysisModeArchive, want: true},
+		{format: "war", mode: AnalysisModeArchive, want: true},
 		{format: "apk", mode: AnalysisModeArchive, want: true},
 		{format: "iso9660", mode: AnalysisModeArchive, want: true},
 		{format: "iso9660", mode: AnalysisModeContainer, want: false},
@@ -141,6 +205,35 @@ func TestDetectClassifiesMalformedInputSeparatelyFromStorageFailure(t *testing.T
 
 	if _, err := Detect(filepath.Join(t.TempDir(), "missing"), "missing.zip"); err == nil || errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("missing-file error = %v, want operational error", err)
+	}
+}
+
+func TestDetectWithRawUsesOptInOnlyForUnrecognizedContent(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, body, format string
+		allowRaw, invalid  bool
+	}{
+		{name: "default", body: "binary\x00bytes", format: "unknown"},
+		{name: "raw", body: "binary\x00bytes", allowRaw: true, format: FormatRaw},
+		{name: "ELF", body: "\x7fELF\x02", allowRaw: true, format: "elf64"},
+		{name: "invalid ZIP", body: "PK\x03\x04broken", allowRaw: true, invalid: true},
+		{name: "invalid HEX", body: ":00000001F0\n", allowRaw: true, invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), "input")
+			if err := os.WriteFile(filename, []byte(test.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			actual, err := DetectWithRaw(filename, "original.bin", test.allowRaw)
+			if test.invalid {
+				if !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("DetectWithRaw() error = %v, want invalid input", err)
+				}
+			} else if err != nil || actual.Format != test.format {
+				t.Fatalf("DetectWithRaw() = %+v, %v, want format %q", actual, err, test.format)
+			}
+		})
 	}
 }
 

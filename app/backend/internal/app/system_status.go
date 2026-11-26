@@ -60,7 +60,7 @@ var analyzerRoles = []struct {
 	Name, Role, Scope string
 	Kinds             []string
 }{
-	{"scanner", "scanner", "归档解析、容器漏洞检测", []string{"scan", "archive_import", "trivy_scan"}},
+	{"scanner", "scanner", "归档解析、组件深扫、二进制比对、容器漏洞检测", []string{"scan", "archive_import", "trivy_scan", "deep_scan", "binary_compare"}},
 	{"native-decompiler", "native-decompiler", "原生二进制反编译", []string{"native_decompile"}},
 	{"jvm-decompiler", "jvm-decompiler", "Java / Android 反编译", []string{"jvm_decompile"}},
 	{"pyc-decompiler", "pyc-decompiler", "Python 字节码反编译", []string{"pyc_decompile"}},

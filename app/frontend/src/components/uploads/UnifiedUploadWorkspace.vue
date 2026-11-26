@@ -163,6 +163,14 @@ function openCreatedTask(created: UploadAnalysisTask): void {
           <p v-if="item.errorMessage" class="asset-card__error">
             {{ item.errorMessage }}
           </p>
+          <el-checkbox
+            v-if="item.status === 'ready'"
+            :model-value="item.allowRaw"
+            :disabled="uploads.activeId.value !== null"
+            @update:model-value="uploads.setAllowRaw(item.localId, $event === true)"
+          >
+            格式无法识别时，按原始二进制导入
+          </el-checkbox>
           <el-button
             v-if="item.status === 'failed' && item.canRetry"
             :icon="RefreshCw"
@@ -176,7 +184,10 @@ function openCreatedTask(created: UploadAnalysisTask): void {
             <div v-for="mode in modes" :key="mode.value" class="mode-card">
               <div class="mode-card__copy">
                 <strong>{{ mode.label }}</strong>
-                <p>{{ mode.description }}</p>
+                <p v-if="mode.value === 'binary' && (item.detectedFormat === 'raw' || item.detectedFormat === 'intel-hex')">
+                  创建任务后可做同源性比较。原始二进制和 Intel HEX 暂无反编译入口。
+                </p>
+                <p v-else>{{ mode.description }}</p>
                 <small
                   v-if="option(item, mode.value)?.supported === false"
                   class="mode-card__unsupported"

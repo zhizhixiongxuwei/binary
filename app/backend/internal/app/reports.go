@@ -302,7 +302,7 @@ func (s *taskService) buildReportSnapshot(ctx *gin.Context, taskID string, runID
 	}
 	runRows, err := s.db.QueryContext(ctx, `SELECT id, kind, status, subject_type, subject_id,
         result_quality, tool_name, tool_version, error_code, error_message, created_at, started_at, completed_at, request
-        FROM runs WHERE task_id = ? AND id IN (`+placeholders+`) ORDER BY created_at`, arguments...)
+        FROM runs WHERE task_id = ? AND kind <> 'binary_compare' AND id IN (`+placeholders+`) ORDER BY created_at`, arguments...)
 	if err != nil {
 		return nil, err
 	}

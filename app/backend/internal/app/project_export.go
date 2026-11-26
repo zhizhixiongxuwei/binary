@@ -68,7 +68,7 @@ func (s *taskService) downloadProjectExport(c *gin.Context) {
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if err := s.writeProjectExport(ctx, file, taskID); err != nil {
+	if err := s.writeProjectExport(ctx, file, taskID, mustCurrentUser(c).ID); err != nil {
 		slog.Error("project export failed", "request_id", c.GetString("requestID"), "task_id", taskID, "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "project_export_failed"})
 		return
@@ -87,7 +87,7 @@ func (s *taskService) downloadProjectExport(c *gin.Context) {
 	c.DataFromReader(http.StatusOK, info.Size(), "application/zip", file, nil)
 }
 
-func (s *taskService) writeProjectExport(ctx context.Context, target io.Writer, taskID string) (err error) {
+func (s *taskService) writeProjectExport(ctx context.Context, target io.Writer, taskID string, viewerID uint64) (err error) {
 	archive := zip.NewWriter(target)
 	defer func() { err = errors.Join(err, archive.Close()) }()
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -97,9 +97,9 @@ func (s *taskService) writeProjectExport(ctx context.Context, target io.Writer, 
 	defer tx.Rollback()
 	queries := []struct{ name, query string }{
 		{"task", "SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL"},
-		{"runs", "SELECT * FROM runs WHERE task_id = ? ORDER BY created_at, id"},
-		{"jobs", "SELECT j.* FROM jobs j JOIN runs r ON r.id = j.run_id WHERE r.task_id = ? ORDER BY j.id"},
-		{"job-attempts", "SELECT a.* FROM job_attempts a JOIN jobs j ON j.id = a.job_id JOIN runs r ON r.id = j.run_id WHERE r.task_id = ? ORDER BY a.job_id, a.attempt_number"},
+		{"runs", "SELECT * FROM runs WHERE task_id = ? AND kind <> 'binary_compare' ORDER BY created_at, id"},
+		{"jobs", "SELECT j.* FROM jobs j JOIN runs r ON r.id = j.run_id WHERE r.task_id = ? AND r.kind <> 'binary_compare' ORDER BY j.id"},
+		{"job-attempts", "SELECT a.* FROM job_attempts a JOIN jobs j ON j.id = a.job_id JOIN runs r ON r.id = j.run_id WHERE r.task_id = ? AND r.kind <> 'binary_compare' ORDER BY a.job_id, a.attempt_number"},
 		{"events", "SELECT * FROM task_events WHERE task_id = ? ORDER BY id"},
 		{"findings", "SELECT * FROM findings WHERE task_id = ? ORDER BY id"},
 		{"file-nodes", "SELECT * FROM file_nodes WHERE task_id = ? ORDER BY id"},
@@ -122,6 +122,29 @@ func (s *taskService) writeProjectExport(ctx context.Context, target io.Writer, 
 		if err := exportRows(ctx, tx, writer, q.query, taskID); err != nil {
 			return fmt.Errorf("export %s metadata: %w", q.name, err)
 		}
+	}
+	comparisons, err := archive.Create("metadata/binary-comparisons.json")
+	if err != nil {
+		return err
+	}
+	if err := exportRows(ctx, tx, comparisons, `SELECT c.run_id, c.target_task_id, c.target_name, c.result,
+		batch.batch_id, batch.position + 1 AS batch_position,
+		r.status, r.error_code, r.created_at, r.started_at, r.completed_at
+		FROM binary_comparisons c JOIN runs r ON r.id = c.run_id JOIN tasks t ON t.id = r.task_id
+		LEFT JOIN binary_comparison_batch_runs batch ON batch.run_id = r.id
+		WHERE t.id = ? AND t.deleted_at IS NULL AND t.created_by = ? AND r.created_by = t.created_by
+		ORDER BY r.created_at, r.id`, taskID, viewerID); err != nil {
+		return fmt.Errorf("export binary comparison metadata: %w", err)
+	}
+	codeComparisons, err := archive.Create("metadata/code-comparisons.json")
+	if err != nil {
+		return err
+	}
+	if err := exportRows(ctx, tx, codeComparisons, `SELECT c.id, c.created_at, c.result FROM code_comparisons c
+		JOIN tasks t ON t.id = c.task_id AND t.deleted_at IS NULL
+		WHERE t.id = ? AND t.created_by = ? AND c.created_by = t.created_by ORDER BY c.created_at, c.id`,
+		taskID, viewerID); err != nil {
+		return fmt.Errorf("export code comparison metadata: %w", err)
 	}
 	files := make([]projectExportFile, 0)
 	issues := make([]projectExportIssue, 0)
@@ -279,8 +302,8 @@ func exportName(value string) string {
 }
 
 // Stream rows so large projects do not require an unbounded JSON buffer.
-func exportRows(ctx context.Context, tx *sql.Tx, writer io.Writer, query, taskID string) error {
-	rows, err := tx.QueryContext(ctx, query, taskID)
+func exportRows(ctx context.Context, tx *sql.Tx, writer io.Writer, query string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

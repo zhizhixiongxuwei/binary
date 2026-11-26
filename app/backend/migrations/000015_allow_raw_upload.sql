@@ -1,0 +1,2 @@
+ALTER TABLE uploads
+    ADD COLUMN allow_raw BOOLEAN NOT NULL DEFAULT FALSE AFTER content_type;

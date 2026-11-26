@@ -38,6 +38,7 @@ type Manifest struct {
 	JVMSourceMap  *ManifestSidecar  `json:"jvmSourceMap,omitempty"`
 	JavaTypeIndex *ManifestSidecar  `json:"javaTypeIndex,omitempty"`
 	JVMArchive    *jvmarchive.Scope `json:"jvmArchive,omitempty"`
+	NativeProfile *ManifestSidecar  `json:"nativeProfile,omitempty"`
 	PublishedAt   time.Time         `json:"publishedAt"`
 }
 
@@ -67,6 +68,7 @@ type Workspace struct {
 	jvmSourceMap     *ManifestSidecar
 	javaTypeIndex    *ManifestSidecar
 	javaTypeInputSHA string
+	nativeProfile    *ManifestSidecar
 }
 
 func (w *Workspace) Stats() (int, int64) {
@@ -107,7 +109,7 @@ func (w *Workspace) WriteFile(relativePath, language string, source io.Reader) e
 	if err != nil {
 		return err
 	}
-	if cleaned == "project.json" || cleaned == JVMSourceMapPath || cleaned == jvmarchive.TypeIndexPath {
+	if cleaned == "project.json" || cleaned == JVMSourceMapPath || cleaned == jvmarchive.TypeIndexPath || cleaned == NativeProfilePath {
 		return fmt.Errorf("workspace path %q is reserved for project metadata", cleaned)
 	}
 	if _, exists := w.files[cleaned]; exists {
@@ -177,6 +179,10 @@ func (w *Workspace) PublishProject(finalRoot, projectID string, manifest Manifes
 		return Publication{}, fmt.Errorf("Java type context does not match published input")
 	}
 	manifest.JavaTypeIndex = w.javaTypeIndex
+	if w.nativeProfile != nil && (manifest.Kind != "native" || manifest.ToolName != "ghidra") {
+		return Publication{}, fmt.Errorf("native profile requires a Ghidra source project")
+	}
+	manifest.NativeProfile = w.nativeProfile
 	manifest.Files = make([]ManifestFile, 0, len(w.files))
 	for _, file := range w.files {
 		manifest.Files = append(manifest.Files, file)

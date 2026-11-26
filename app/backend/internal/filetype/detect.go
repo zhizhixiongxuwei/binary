@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ const (
 	AnalysisModeBinary    AnalysisMode = "binary"
 	AnalysisModeArchive   AnalysisMode = "archive"
 	AnalysisModeContainer AnalysisMode = "container"
+
+	FormatRaw = "raw"
 )
 
 type Result struct {
@@ -75,7 +78,7 @@ func SupportsAnalysisMode(format string, mode AnalysisMode) bool {
 	case AnalysisModeBinary:
 		switch format {
 		case "pe32", "pe32+", "elf32", "elf64", "macho-thin", "macho-fat", "java-class",
-			"jar", "war", "ear", "dex", "apk", "pyc", "pe", "elf", "mach-o", "macho", "class":
+			"jar", "war", "ear", "dex", "apk", "pyc", "pe", "elf", "mach-o", "macho", "class", "intel-hex", "idb", "cortex-m-candidate", FormatRaw:
 			return true
 		}
 	case AnalysisModeArchive:
@@ -91,9 +94,10 @@ func SupportsAnalysisMode(format string, mode AnalysisMode) bool {
 // 这里只决定读取方式，不等同于把文件业务类别永久改成“归档”。
 func ArchiveFormat(format string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(format)) {
-	case "zip", "7z", "rar", "tar", "gzip", "xz", "deb", "rpm", "iso9660", "ext4":
+	case "zip", "7z", "rar", "tar", "gzip", "xz", "deb", "rpm", "iso9660", "ext4", "lzop", "lha", "chm", "msi", "cab", "xar", "pkg", "dmg", "cpio", "hfs", "apfs",
+		"android-boot-image", "android-vendor-boot-image", "android-sparse-image", "android-ota-payload", "linux-kernel-image", "ubi-image":
 		return strings.ToLower(strings.TrimSpace(format)), true
-	case "jar", "war", "ear", "apk":
+	case "jar", "war", "ear", "apk", "android-ota":
 		return "zip", true
 	case containerarchive.FormatDockerTAR, containerarchive.FormatOCITAR:
 		return "tar", true
@@ -105,9 +109,10 @@ func ArchiveFormat(format string) (string, bool) {
 func CategoryForFormat(format string) (Category, bool) {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "pe32", "pe32+", "elf32", "elf64", "macho-thin", "macho-fat", "java-class", "jar", "dex", "apk", "pyc",
-		"pe", "elf", "mach-o", "macho", "class", "war", "ear":
+		"pe", "elf", "mach-o", "macho", "class", "war", "ear", "intel-hex", "idb", "cortex-m-candidate", FormatRaw:
 		return CategoryBinary, true
-	case "zip", "7z", "rar", "tar", "gzip", "xz", "deb", "rpm":
+	case "zip", "7z", "rar", "tar", "gzip", "xz", "deb", "rpm", "lzop", "lha", "zpaq", "chm", "msi", "cab", "xar", "pkg", "dmg", "cpio", "hfs", "apfs",
+		"android-boot-image", "android-vendor-boot-image", "android-sparse-image", "linux-kernel-image", "ubi-image", "ubifs", "android-ota", "android-ota-payload":
 		return CategoryArchive, true
 	case "iso9660":
 		return CategoryArchive, true
@@ -137,6 +142,10 @@ func Detect(filename, logicalPath string) (Result, error) {
 	header = header[:count]
 	extension := strings.ToLower(filepath.Ext(logicalPath))
 
+	// Linux EFI kernels can have a valid PE stub as well as a kernel header.
+	if isLinuxKernelHeader(header) {
+		return result("linux-kernel-image"), nil
+	}
 	if peFormat, ok := detectPE(file, header); ok {
 		return result(peFormat), nil
 	}
@@ -203,7 +212,28 @@ func Detect(filename, logicalPath string) (Result, error) {
 	if len(header) >= extMagicOffset+2 && binary.LittleEndian.Uint16(header[extMagicOffset:extMagicOffset+2]) == 0xef53 {
 		return result("ext4"), nil
 	}
+	if HasIntelHEXRecordPrefix(header) {
+		if err := inspectIntelHEX(io.MultiReader(bytes.NewReader(header), file)); err != nil {
+			return Result{}, classifyInspectionError(err)
+		}
+		return result("intel-hex"), nil
+	}
+	if expanded, err := detectExpanded(file, header, logicalPath); err != nil {
+		return Result{}, err
+	} else if expanded != "" {
+		return result(expanded), nil
+	}
 	return Result{Format: "unknown"}, nil
+}
+
+// DetectWithRaw accepts unrecognized data as raw when the upload explicitly opted in.
+// Format validation errors retain their original meaning.
+func DetectWithRaw(filename, logicalPath string, allowRaw bool) (Result, error) {
+	detected, err := Detect(filename, logicalPath)
+	if err == nil && allowRaw && detected.Format == "unknown" {
+		return result(FormatRaw), nil
+	}
+	return detected, err
 }
 
 func classifyInspectionError(err error) error {
@@ -290,10 +320,20 @@ func inspectZIP(filename, extension string) (string, error) {
 	if len(reader.File) > 20000 {
 		return "", fmt.Errorf("ZIP entry limit exceeded during detection")
 	}
-	var manifest, classFile, androidManifest, dexFile bool
+	var manifest, classFile, androidManifest, dexFile, webContent, otaMetadata, otaPayload, otaScript bool
 	for _, file := range reader.File {
 		name := strings.TrimPrefix(strings.ReplaceAll(file.Name, "\\", "/"), "./")
 		switch {
+		case name == "META-INF/com/android/metadata" || name == "META-INF/com/android/metadata.pb":
+			otaMetadata = file.Mode().IsRegular()
+		case name == "payload.bin":
+			otaPayload = file.Mode().IsRegular()
+		case name == "META-INF/com/google/android/updater-script":
+			otaScript = file.Mode().IsRegular()
+		case name == "WEB-INF/" && file.FileInfo().IsDir():
+			webContent = true
+		case file.Mode().IsRegular() && isWARMember(name):
+			webContent = true
 		case strings.EqualFold(name, "META-INF/MANIFEST.MF"):
 			manifest = true
 		case strings.HasSuffix(strings.ToLower(name), ".class"):
@@ -307,6 +347,12 @@ func inspectZIP(filename, extension string) (string, error) {
 	if androidManifest && dexFile {
 		return "apk", nil
 	}
+	if otaMetadata && (otaPayload || otaScript) {
+		return "android-ota", nil
+	}
+	if webContent {
+		return "war", nil
+	}
 	if manifest || (extension == ".jar" && classFile) {
 		return "jar", nil
 	}
@@ -314,6 +360,14 @@ func inspectZIP(filename, extension string) (string, error) {
 	// archive-import use case and must not be promoted to a JAR solely because
 	// a member happens to end in .class.
 	return "zip", nil
+}
+
+func isWARMember(name string) bool {
+	const webRoot = "WEB-INF/"
+	return strings.HasPrefix(name, webRoot) && path.Clean(name) == name &&
+		(name == webRoot+"web.xml" ||
+			strings.HasPrefix(name, webRoot+"classes/") && strings.HasSuffix(name, ".class") ||
+			strings.HasPrefix(name, webRoot+"lib/") && strings.HasSuffix(name, ".jar"))
 }
 
 func isDebianPackage(file *os.File, header []byte) bool {

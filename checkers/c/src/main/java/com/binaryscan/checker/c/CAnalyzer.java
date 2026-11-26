@@ -53,8 +53,12 @@ final class CAnalyzer {
     }
 
     List<Models.Finding> analyze(Models.SourceFile file, Set<String> enabledRules) {
+        return inspect(file, enabledRules).findings();
+    }
+
+    Models.Analysis inspect(Models.SourceFile file, Set<String> enabledRules) {
         if (!RULE_IDS.containsAll(enabledRules)) throw new IllegalArgumentException("unknown rule");
-        if (enabledRules.isEmpty()) return List.of();
+        if (enabledRules.isEmpty()) return new Models.Analysis(List.of(), List.of());
         // 一次只分析一个逻辑源码文件，避免不同反编译文件的符号表相互污染。
         var lexer = new PseudoCLexer(CharStreams.fromString(file.content()));
         var stream = new CommonTokenStream(lexer);
@@ -71,10 +75,13 @@ final class CAnalyzer {
         if (emitter.enabled("cwe-787-oob-write") || emitter.enabled("cwe-125-oob-read")) evaluateArrayBounds(tokens, symbols, emitter);
         if (emitter.enabled("cwe-562-stack-address")) evaluateReturns(tokens, symbols, emitter);
         if (emitter.enabled("cwe-369-zero-divisor")) evaluateZeroDivisors(tokens, emitter);
+        if (LocalSafety.RULE_IDS.stream().anyMatch(emitter::enabled)) LocalSafety.analyze(tokens, emitter);
 
         emitter.findings.sort(Comparator.comparingInt(Models.Finding::line)
             .thenComparingInt(Models.Finding::column).thenComparing(Models.Finding::ruleId));
-        return emitter.findings;
+        var lockOrders = emitter.enabled(GlobalLockOrder.RULE_ID)
+            ? GlobalLockOrder.observe(tokens, file.path(), sourceLines) : List.<Models.LockOrder>of();
+        return new Models.Analysis(emitter.findings, lockOrders);
     }
 
     private static void evaluateCalls(List<Token> tokens, List<CallSite> calls,
@@ -145,7 +152,7 @@ final class CAnalyzer {
             return;
         }
         boolean address = text(argument.getFirst(), "&");
-        boolean literal = isStringLiteral(argument) || integer(argument).isPresent();
+        boolean literal = isStringLiteral(argument) || integer(argument).filter(value -> value.signum() != 0).isPresent();
         boolean stackArray = first != null && symbols.arrays().containsKey(first);
         boolean knownNonHeap = state.nonHeap();
         boolean scalar = first != null && symbols.locals().contains(first)
@@ -200,8 +207,9 @@ final class CAnalyzer {
                 boolean write = isWriteAccess(tokens, close);
                 if (!emitter.enabled(write ? "cwe-787-oob-write" : "cwe-125-oob-read")) { cursor = close + 1; continue; }
                 Optional<BigInteger> value = integer(tokens.subList(cursor + 1, close));
-                if (value.isPresent() && (value.get().signum() < 0
-                    || value.get().compareTo(BigInteger.valueOf(dimensions.get(dimension))) >= 0)) {
+                long bound = dimensions.get(dimension);
+                if (bound > 0 && value.isPresent() && (value.get().signum() < 0
+                    || value.get().compareTo(BigInteger.valueOf(bound)) >= 0)) {
                     emitter.emit(name, write ? "cwe-787-oob-write" : "cwe-125-oob-read", "high",
                         write ? "CWE-787" : "CWE-125", write ? "Out-of-bounds write" : "Out-of-bounds read",
                         "array index " + value.get() + " is outside " + name.getText() + "["
@@ -310,7 +318,7 @@ final class CAnalyzer {
         return calls;
     }
 
-    private static List<List<Token>> splitArguments(List<Token> tokens, int start, int end) {
+    static List<List<Token>> splitArguments(List<Token> tokens, int start, int end) {
         if (start >= end) return List.of();
         List<List<Token>> result = new ArrayList<>();
         int part = start;
@@ -402,19 +410,19 @@ final class CAnalyzer {
         return false;
     }
 
-    private static boolean isWriteAccess(List<Token> tokens, int close) {
+    static boolean isWriteAccess(List<Token> tokens, int close) {
         int cursor = close + 1;
         if (cursor >= tokens.size()) return false;
         // An access used as another array's index is a read even when the
         // outer access is the assignment target: target[source[4]] = 0.
         if (text(tokens.get(cursor), "]")) return false;
-        if (text(tokens.get(cursor), "=")) return true;
+        if (text(tokens.get(cursor), "=")) return cursor + 1 >= tokens.size() || !text(tokens.get(cursor + 1), "=");
         if (cursor + 1 < tokens.size() && Set.of("+", "-", "*", "/", "%", "<", ">", "&", "^", "|")
             .contains(tokens.get(cursor).getText()) && text(tokens.get(cursor + 1), "=")) return true;
         return false;
     }
 
-    private static int matching(List<Token> tokens, int open, String left, String right) {
+    static int matching(List<Token> tokens, int open, String left, String right) {
         int depth = 0;
         for (int index = open; index < tokens.size(); index++) {
             if (text(tokens.get(index), left)) depth++;
@@ -423,7 +431,7 @@ final class CAnalyzer {
         return -1;
     }
 
-    private static List<Token> stripOuterParentheses(List<Token> input) {
+    static List<Token> stripOuterParentheses(List<Token> input) {
         List<Token> tokens = input;
         while (tokens.size() >= 2 && text(tokens.getFirst(), "(") && text(tokens.getLast(), ")")
             && matching(tokens, 0, "(", ")") == tokens.size() - 1) {
@@ -432,7 +440,7 @@ final class CAnalyzer {
         return tokens;
     }
 
-    private static Optional<BigInteger> integer(List<Token> input) {
+    static Optional<BigInteger> integer(List<Token> input) {
         List<Token> tokens = stripOuterParentheses(input);
         if (tokens.isEmpty()) return Optional.empty();
         boolean negative = false;
@@ -518,11 +526,11 @@ final class CAnalyzer {
         if (name.endsWith("_chk")) name = name.substring(0, name.length() - 4);
         return name;
     }
-    private static boolean isTypeWord(Token token) {
+    static boolean isTypeWord(Token token) {
         return token != null && TYPE_WORDS.contains(token.getText().toLowerCase(Locale.ROOT));
     }
-    private static boolean isIdentifier(Token token) { return token != null && token.getType() == PseudoCLexer.Identifier; }
-    private static boolean text(Token token, String expected) { return token != null && expected.equals(token.getText()); }
+    static boolean isIdentifier(Token token) { return token != null && token.getType() == PseudoCLexer.Identifier; }
+    static boolean text(Token token, String expected) { return token != null && expected.equals(token.getText()); }
     private static boolean contains(List<Token> tokens, String expected) {
         return tokens.stream().anyMatch(token -> text(token, expected));
     }
@@ -532,7 +540,7 @@ final class CAnalyzer {
     private record CallSite(Token name, int nameIndex, int closeIndex, List<List<Token>> arguments) {}
     private record PointerState(boolean offset, boolean nonHeap) {}
 
-    private static final class Emitter {
+    static final class Emitter {
         private final String path;
         private final String[] sourceLines;
         private final Set<String> enabledRules;
@@ -545,9 +553,9 @@ final class CAnalyzer {
             this.enabledRules = Set.copyOf(enabledRules);
         }
 
-        private boolean enabled(String ruleId) { return enabledRules.contains(ruleId); }
+        boolean enabled(String ruleId) { return enabledRules.contains(ruleId); }
 
-        private void emit(Token token, String ruleId, String severity, String cwe, String title,
+        void emit(Token token, String ruleId, String severity, String cwe, String title,
                           String message, Map<String, Object> evidence) {
             // A disabled rule reaching the emitter is a programming error, not
             // an opportunity to filter an already-evaluated finding.
@@ -567,7 +575,7 @@ final class CAnalyzer {
      * 将 ANTLR 的 Unicode code point 偏移转换为 Monaco 使用的一基 UTF-16 列号。
      * 如果不做这一步，包含中文或非 BMP 字符的伪源码在页面中会跳到错误位置。
      */
-    private static int utf16Column(String[] sourceLines, int line, int codePointOffset) {
+    static int utf16Column(String[] sourceLines, int line, int codePointOffset) {
         if (line < 1 || line > sourceLines.length || codePointOffset < 0) return 1;
         String sourceLine = sourceLines[line - 1];
         int codePointCount = sourceLine.codePointCount(0, sourceLine.length());

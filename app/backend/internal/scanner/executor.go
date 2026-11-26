@@ -34,10 +34,11 @@ const (
 // Executor 是格式识别、归档导入、容器漏洞扫描和源码 checker 的统一调度入口；
 // 具体执行路径共享 BlobStore、任务 Repository 和同一套 fenced 发布语义。
 type Executor struct {
-	cfg   config.Config
-	db    *sql.DB
-	jobs  *job.Repository
-	blobs *storage.BlobStore
+	cfg               config.Config
+	db                *sql.DB
+	jobs              *job.Repository
+	blobs             *storage.BlobStore
+	comparisonSources comparisonSourceCache
 }
 
 type subject struct {
@@ -92,6 +93,10 @@ func (e *Executor) Execute(ctx context.Context, claim job.Claim) error {
 		return e.scan(ctx, claim)
 	case job.KindTrivyScan:
 		return e.trivy(ctx, claim)
+	case job.KindBinaryCompare:
+		return e.compare(ctx, claim)
+	case job.KindDeepScan:
+		return e.deepScan(ctx, claim)
 	case job.KindArchiveImport:
 		return e.archive(ctx, claim)
 	case job.KindCCheck, job.KindJavaCheck, job.KindPythonCheck:
@@ -112,7 +117,7 @@ func (e *Executor) scan(ctx context.Context, claim job.Claim) error {
 	if err != nil {
 		return err
 	}
-	detected, err := filetype.Detect(inputPath, subject.logicalPath)
+	detected, err := filetype.DetectWithRaw(inputPath, subject.logicalPath, subject.detectedFormat == filetype.FormatRaw)
 	if err != nil {
 		return err
 	}
@@ -302,13 +307,14 @@ func (e *Executor) trivy(ctx context.Context, claim job.Claim) error {
 
 func (e *Executor) loadTaskSubject(ctx context.Context, runID string) (subject, error) {
 	var value subject
-	err := e.db.QueryRowContext(ctx, `SELECT r.task_id, f.id, f.logical_path, b.storage_key, COALESCE(t.input_category, '')
+	err := e.db.QueryRowContext(ctx, `SELECT r.task_id, f.id, f.logical_path, b.storage_key,
+		COALESCE(t.input_category, ''), COALESCE(f.detected_format, '')
         FROM runs r
         JOIN tasks t ON t.id = r.task_id
         JOIN file_nodes f ON f.task_id = t.id AND f.blob_id = t.blob_id AND f.parent_id IS NULL
         JOIN blobs b ON b.id = f.blob_id AND b.state = 'ready'
         WHERE r.id = ? AND r.subject_type = 'task' AND t.deleted_at IS NULL
-		LIMIT 1`, runID).Scan(&value.taskID, &value.fileID, &value.logicalPath, &value.storageKey, &value.inputCategory)
+		LIMIT 1`, runID).Scan(&value.taskID, &value.fileID, &value.logicalPath, &value.storageKey, &value.inputCategory, &value.detectedFormat)
 	if err != nil {
 		return subject{}, fmt.Errorf("load task input for run %s: %w", runID, err)
 	}

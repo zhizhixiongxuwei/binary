@@ -84,6 +84,7 @@ type checkerResponse struct {
 	FindingsTruncated    bool                `json:"findingsTruncated,omitempty"`
 	DiagnosticsTruncated bool                `json:"diagnosticsTruncated,omitempty"`
 	ModelSummary         map[string]any      `json:"modelSummary,omitempty"`
+	LockOrders           []checkerLockOrder  `json:"lockOrders,omitempty"`
 }
 
 type checkerSourceEvidence struct {
@@ -298,6 +299,22 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 		javaSession.close()
 	}
 
+	var nativeCoverage *nativeCheckerCoverage
+	var nativeEntries map[string]string
+	var nativeLockOrderFindings []checkerFinding
+	if project.language == "c" && project.sourceKind == "native" {
+		coverage, entries := nativeCheckerEvidence(projectRoot, manifest)
+		nativeCoverage, nativeEntries = &coverage, entries
+		lockFindings, applied, limited := nativeLockFindings(responses, sources, nativeEntries, checkerFindingLimit-len(allFindings))
+		nativeLockOrderFindings = lockFindings
+		nativeCoverage.LockOrderRuleSelected = applied
+		nativeCoverage.LockOrderCandidates = len(lockFindings)
+		if limited {
+			partial = true
+			diagnostics = append(diagnostics, "Native lock-order correlation exceeded its result or observation limit")
+		}
+		allFindings = append(allFindings, lockFindings...)
+	}
 	job.ReportProgress(ctx, "publishing", 0, 1, "steps")
 	validated := make([]validatedCheckerFinding, 0, len(allFindings))
 	for _, finding := range allFindings {
@@ -346,6 +363,13 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 	}
 	metadata := map[string]any{
 		"projectId": project.id, "language": project.language, "batchCount": len(responses),
+	}
+	if nativeCoverage != nil {
+		artifact["nativeSafetyCoverage"] = nativeCoverage
+		metadata["nativeSafetyCoverage"] = nativeCoverage
+	}
+	if len(nativeLockOrderFindings) != 0 {
+		artifact["nativeLockOrderFindings"] = nativeLockOrderFindings
 	}
 	if project.frameworks != nil {
 		artifact["frameworkEvidence"] = project.frameworks
@@ -426,6 +450,12 @@ func (e *Executor) check(ctx context.Context, claim job.Claim) error {
 					finding.finding.Evidence = make(map[string]any)
 				}
 				finding.finding.Evidence["engine"] = "java-checker"
+			}
+			if entry := nativeEntries[finding.finding.Path]; entry != "" {
+				if finding.finding.Evidence == nil {
+					finding.finding.Evidence = make(map[string]any)
+				}
+				finding.finding.Evidence["functionEntry"] = entry
 			}
 			evidence, _ := json.Marshal(finding.finding.Evidence)
 			if _, err := statement.ExecContext(ctx, project.taskID, claim.RunID, project.id, finding.source.file.ID,

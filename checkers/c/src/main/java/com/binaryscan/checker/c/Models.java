@@ -1,5 +1,7 @@
 package com.binaryscan.checker.c;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +28,8 @@ final class Models {
         String message,
         Map<String, Object> evidence
     ) {}
+    record LockOrder(String api, String first, String second, String path, int firstLine, int firstColumn, int line, int column) {}
+    record Analysis(List<Finding> findings, List<LockOrder> lockOrders) {}
     record CheckResponse(
         String version,
         String projectId,
@@ -33,6 +37,7 @@ final class Models {
         List<Finding> findings,
         List<String> diagnostics,
         String catalogVersion,
-        List<String> appliedRuleIds
+        List<String> appliedRuleIds,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<LockOrder> lockOrders
     ) {}
 }

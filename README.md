@@ -101,3 +101,31 @@ npm run build
 ```
 
 `script/tests/smoke.sh` 保留原有 `topology`、`contracts`、`live` 检查；运行回归需要已启动的服务和相应测试样例，详见部署说明。
+
+## 二进制与代码比对
+
+在已就绪的二进制任务详情中展开「二进制比对」，选择同一账号下的一个或多个目标任务。每批最多 20 个目标，每个目标都有独立的结果和失败重试入口。字节比对报告匹配区段和两个方向的覆盖率。
+
+展开「IDA 与 Ghidra 代码比对」后，两侧都可以粘贴或上传反汇编指令文本、导入结构化 JSONL，或选择已发布的 Ghidra 项目和单个函数。结构化导出方式见脚本。
+
+- IDA 中选中需要的反汇编范围，或将光标置于函数内，通过「File → Script file」运行 [export-ida-snippet.py](script/tools/export-ida-snippet.py)。
+- Ghidra 中将 [ExportPseudoC.java](app/backend/tools/ghidra/ExportPseudoC.java) 加入 Script Manager，选中 Listing 范围或将光标置于函数内，再运行脚本并保存为 .jsonl。
+
+代码比对使用标准化指令的三元序列计算双向覆盖率，并记录匹配函数和入口地址。每个外部片段上限为 2 MiB。完整 Ghidra 项目在分析达到上限时会标注部分覆盖。历史记录与项目导出保存指标和匹配证据。
+离线交付中，两份导出脚本都位于 cli 目录。
+
+## 自动上传与告警
+
+操作员可以在工作区的「自动上传」创建可撤销凭据，并将凭据注入 CI 的
+`BINARYSCAN_UPLOAD_TOKEN` 密钥。设置 `BINARYSCAN_BASE_URL` 后，在 CI 机器使用 Python 3.10+ 提交文件。
+
+```sh
+python3 script/ops/upload-binary.py build/app.elf --wait 120
+```
+
+交付包内的路径为 `cli/upload-binary.py`。相同输入和提交参数可重跑并续传。
+`--allow-raw` 接收无法自动识别的原始文件，`--mode archive` 创建归档任务，
+`--intent` 可用于主动建立独立上传会话。客户端标准输出为 JSON，可供流水线读取任务 ID。
+
+「告警中心」支持按同一组件或整个任务组合组件、许可证和漏洞条件。试运行使用当前任务
+已发布的扫描数据。启用规则后，新的扫描结果发布会触发评估，告警保留当时的策略版本。

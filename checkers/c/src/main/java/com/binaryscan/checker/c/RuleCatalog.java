@@ -40,7 +40,18 @@ final class RuleCatalog {
         rule("cwe-252-unchecked-return", "忽略关键函数返回值", "检测内存、文件、系统及线程等关键接口返回值被直接丢弃。", "CWE-252", "medium", "根据调用语句形态判断，不进行全控制流的返回值使用分析。"),
         rule("cwe-131-size-calculation", "以指针大小申请内存", "检测分配内存时对目标指针变量使用 sizeof。", "CWE-131", "high", "仅覆盖已实现的 sizeof 指针形态，不代表通用整数溢出检测。"),
         rule("cwe-327-328-weak-crypto", "弱加密或消息摘要", "检测可识别的 MD5、SHA-1、DES、RC4 等弱密码学符号。", "CWE-327,CWE-328", "medium", "同一规则可能产生两类 CWE；不能判断算法使用目的和完整参数。"),
-        rule("cwe-732-permissions", "授予其他用户写权限", "检测文件或目录权限接口中常量模式包含其他用户写位。", "CWE-732", "medium", "只分析可识别的常量权限模式，不读取系统实际 ACL。")
+        rule("cwe-732-permissions", "授予其他用户写权限", "检测文件或目录权限接口中常量模式包含其他用户写位。", "CWE-732", "medium", "只分析可识别的常量权限模式，不读取系统实际 ACL。"),
+        rule(LocalSafety.HEAP_READ, "局部堆缓冲区越界读取", "检查已知分配大小的字节缓冲区上的常量越界读取。", "CWE-125", "high", "依赖直接分配和字节指针类型，在函数入口的直线语句内建立事实。"),
+        rule(LocalSafety.HEAP_WRITE, "局部堆缓冲区越界写入", "检查已知分配大小的字节缓冲区上的常量越界写入。", "CWE-787", "high", "依赖直接分配和字节指针类型，在函数入口的直线语句内建立事实。"),
+        rule(LocalSafety.NULL_DEREF, "局部空指针引用", "检测赋为零或 NULL 后直接解引用的局部指针。", "CWE-476", "high", "覆盖显式空值和简单解引用，不推断调用返回值或运行时内存映射。"),
+        rule(LocalSafety.UNINITIALIZED, "读取未初始化局部值", "检测局部标量或指针声明后，首次写入前的直接读取。", "CWE-457", "medium", "只跟踪简单声明和直线语句，不推断复杂数据结构或寄存器的初始值。"),
+        rule(LocalSafety.DOUBLE_FREE, "局部指针重复释放", "检查同一局部指针在两次释放间未重新赋值的情况。", "CWE-415", "high", "依赖可识别的分配及释放调用；结果以第一次分配成功为前提，不跟踪别名。"),
+        rule(LocalSafety.USE_AFTER_FREE, "局部指针释放后访问", "检查已释放局部指针的直接解引用或下标访问。", "CWE-416", "high", "在直线语句内匹配已知分配族，不推断别名、跨函数所有权及并发行为。"),
+        rule(LocalSafety.WRONG_DEALLOCATOR, "局部指针释放函数不匹配", "检查普通堆分配与专用对齐堆分配的释放函数是否配对。", "CWE-762", "high", "覆盖名称可恢复的 malloc、calloc、aligned_alloc 和 _aligned_malloc 系列。"),
+        rule(LocalSafety.INTEGER_RANGE, "定宽整数计算超出范围", "检查定宽整数变量接收的常量加减乘结果是否超出目标值域。", "CWE-190", "medium", "识别计算结果的范围和窄化风险，不推断一般变量、整数提升或实际汇编运算宽度。"),
+        rule(LocalSafety.MUTEX_REACQUIRE, "重复获取非递归互斥锁", "在直线语句内识别同一已知非递归 C11 互斥锁的连续获取。", "CWE-833", "medium", "以初始化和第一次获取成功为前提，不检查多线程锁顺序或确认运行时死锁。"),
+        rule(LocalSafety.TYPE_MISMATCH, "局部对象访问类型宽度不匹配", "检查显式重解释为更宽的整数指针后直接访问局部定宽整数的情况。", "CWE-843", "medium", "只覆盖带明确位宽的局部对象，不推断动态类型、类层次、外部对象或复杂别名。"),
+        rule(GlobalLockOrder.RULE_ID, "两个函数的全局互斥锁顺序反转", "关联来自不同反编译函数的两组逆序互斥锁获取。", "CWE-833", "medium", "仅关联同一原生项目中、名称可核对的直接 C11 或 pthread 互斥锁配对；不判断线程可并发性、运行时获取结果或更长锁循环。")
     ).stream().sorted(Comparator.comparing(Rule::id)).toList();
 
     static final Set<String> IDS = RULES.stream().map(Rule::id).collect(Collectors.toUnmodifiableSet());

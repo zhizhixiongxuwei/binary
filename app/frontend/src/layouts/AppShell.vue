@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Binary, ChevronRight, ChevronsLeft, ChevronsRight, CircleGauge, FileScan, KeyRound, LogOut, Menu, Plus, ServerCog, UsersRound, X } from 'lucide-vue-next'
+import { Bell, Binary, ChevronRight, ChevronsLeft, ChevronsRight, CircleGauge, FileScan, KeyRound, LogOut, Menu, Plus, ServerCog, Upload, UsersRound, X } from 'lucide-vue-next'
 import { computed, nextTick, onMounted, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/client'
+import { isDemoMode } from '@/api/runtime'
 import LogoutErrorAlert from '@/components/auth/LogoutErrorAlert.vue'
 import { useTaskCreationLauncher } from '@/composables/useTaskCreationLauncher'
 import { PRODUCT_DESCRIPTION, PRODUCT_NAME, PRODUCT_SHORT_NAME } from '@/config/branding'
@@ -37,6 +38,8 @@ const navigationGroups = computed(() => {
     { label: '工作区', items: [
       { label: '系统概览', to: '/', icon: CircleGauge },
       { label: '检测任务', to: '/tasks', icon: FileScan },
+      ...(!isDemoMode ? [{ label: '告警中心', to: '/alerts', icon: Bell }] : []),
+      ...(!isDemoMode && canCreateTask.value ? [{ label: '自动上传', to: '/upload-credentials', icon: Upload }] : []),
     ] },
     ...(session.user?.role === 'administrator' ? [{ label: '系统管理', items: [
       { label: '系统维护', to: '/system', icon: ServerCog },

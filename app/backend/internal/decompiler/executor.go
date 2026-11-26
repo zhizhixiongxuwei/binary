@@ -59,12 +59,13 @@ type subject struct {
 }
 
 type toolResult struct {
-	outputRoot       string
-	toolName         string
-	quality          string
-	extension        string
-	jvmSourceMapPath string
-	jvmArchive       *jvmarchive.Scope
+	outputRoot        string
+	toolName          string
+	quality           string
+	extension         string
+	nativeProfilePath string
+	jvmSourceMapPath  string
+	jvmArchive        *jvmarchive.Scope
 }
 
 func Native(cfg config.Config, db *sql.DB, jobs *job.Repository) (worker.Executor, error) {
@@ -179,6 +180,12 @@ func (e *Executor) Execute(ctx context.Context, claim job.Claim) (executionErr e
 			slog.Warn("could not attach JVM source map", "run_id", claim.RunID, "error", err)
 		}
 	}
+	if result.nativeProfilePath != "" {
+		if err := stageNativeProfile(workspace, result.nativeProfilePath); err != nil {
+			noteToolDiagnostic(ctx, "Could not attach native profile: "+err.Error())
+			slog.Warn("could not attach native profile", "run_id", claim.RunID, "error", err)
+		}
+	}
 	projectID, err := identity.UUID()
 	if err != nil {
 		return err
@@ -274,12 +281,14 @@ func (e *Executor) runTool(ctx context.Context, workRoot, inputPath string, subj
 func (e *Executor) runGhidra(ctx context.Context, workRoot, inputPath string) (toolResult, error) {
 	projectRoot := filepath.Join(workRoot, "ghidra-project")
 	outputRoot := filepath.Join(workRoot, "source")
+	profilePath := filepath.Join(workRoot, storage.NativeProfilePath)
 	if err := os.MkdirAll(projectRoot, 0o700); err != nil {
 		return toolResult{}, err
 	}
 	args := []string{projectRoot, "binaryscan", "-import", inputPath,
 		"-scriptPath", e.cfg.Worker.GhidraScriptRoot, "-postScript", "ExportPseudoC.java",
-		outputRoot, strconvI(storage.MaxSourceFiles), strconvI64(maxProjectBytes), "-deleteProject"}
+		outputRoot, strconvI(storage.MaxSourceFiles), strconvI64(maxProjectBytes),
+		profilePath, strconvI64(storage.NativeProfileLimit), "-deleteProject"}
 	job.ReportProgress(ctx, "decompiling", 0, 0, "functions")
 	if err := runCommand(ctx, 90*time.Minute, workRoot, e.cfg.Worker.GhidraPath, args...); err != nil {
 		return toolResult{}, err
@@ -289,7 +298,23 @@ func (e *Executor) runGhidra(ctx context.Context, workRoot, inputPath string) (t
 		quality = "partial_source"
 		noteToolDiagnostic(ctx, "Ghidra reported partial output; inspect its stdout and stderr for failed functions or output limits")
 	}
-	return toolResult{outputRoot: outputRoot, toolName: "ghidra", quality: quality, extension: ".c"}, nil
+	return toolResult{outputRoot: outputRoot, toolName: "ghidra", quality: quality, extension: ".c", nativeProfilePath: profilePath}, nil
+}
+
+func stageNativeProfile(workspace *storage.Workspace, path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > storage.NativeProfileLimit {
+		return fmt.Errorf("native profile is not a regular file within the supported size")
+	}
+	stream, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer stream.Close()
+	return workspace.WriteNativeProfile(stream)
 }
 
 // runJVM 对 APK/DEX 使用 JADX；类文件与 JVM 归档优先 Vineflower，失败时回退 CFR。

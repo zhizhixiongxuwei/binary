@@ -261,7 +261,8 @@ def build_images(repo: Path, config: dict[str, str]) -> None:
 
 def write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
 
 
 def checksum(path: Path) -> str:
@@ -388,6 +389,11 @@ Linux/macOS 常用命令：`sh ./manage.sh status`、`sh ./manage.sh logs app`�
 `sh ./manage.sh stop`、`sh ./manage.sh start`。PowerShell 使用对应的 `manage.ps1`。
 Linux release 使用 sudo 安装后，管理命令也请加上 `sudo`，以读取已设置容器用户权限的数据目录。
 `stop` 与 `down` 保留 data；`reset --yes`（PowerShell：`reset -Yes`）会永久删除业务数据。
+操作员可在网页「自动上传」创建凭据。需要在 CI 提交文件时，将凭据保存为
+`BINARYSCAN_UPLOAD_TOKEN`，设置 `BINARYSCAN_BASE_URL`，在 CI 机器执行
+`python3 cli/upload-binary.py 样本文件 --wait 120`。
+代码比对可在 IDA 中运行 `cli/export-ida-snippet.py`，或在 Ghidra Script Manager 中运行
+`cli/ExportPseudoC.java`，导出选中范围或当前函数并在任务详情中导入。
 升级或迁移前先停止全部服务，再备份整个 data 目录与 .env；运行中的 MySQL 数据目录不能直接
 作为一致性备份复制，如需不停机备份请使用数据库一致性备份方案。构建脚本不会覆盖已存在的 local/release。
 
@@ -447,6 +453,13 @@ def build_bundle(repo: Path, mode: str, skip_build: bool = False) -> Path:
             write_text(stage / name, (repo / "deploy/delivery/common" / name).read_text(encoding="utf-8-sig"))
             if name.endswith(".sh"):
                 (stage / name).chmod(0o755)
+        for name, source_path in (
+            ("upload-binary.py", "script/ops/upload-binary.py"),
+            ("export-ida-snippet.py", "script/tools/export-ida-snippet.py"),
+            ("ExportPseudoC.java", "app/backend/tools/ghidra/ExportPseudoC.java"),
+        ):
+            write_text(stage / "cli" / name, (repo / source_path).read_text(encoding="utf-8"))
+        (stage / "cli/upload-binary.py").chmod(0o755)
         write_readme(stage, mode)
         validate_compose(stage, runtime)
         write_text(stage / "manifests/images.json", json.dumps({

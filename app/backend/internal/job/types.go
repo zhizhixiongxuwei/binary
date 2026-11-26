@@ -18,6 +18,8 @@ const (
 	KindCCheck          Kind = "c_check"
 	KindJavaCheck       Kind = "java_check"
 	KindPythonCheck     Kind = "python_check"
+	KindBinaryCompare   Kind = "binary_compare"
+	KindDeepScan        Kind = "deep_scan"
 )
 
 var ErrFenceLost = errors.New("job lease or fencing token is no longer valid")
@@ -63,6 +65,10 @@ func PoolForKind(kind Kind) (string, bool) {
 		return "scanner", true
 	case KindTrivyScan:
 		return "trivy", true
+	case KindBinaryCompare:
+		return "binary-compare", true
+	case KindDeepScan:
+		return "deep-scan", true
 	case KindNativeDecompile:
 		return "native", true
 	case KindJVMDecompile:

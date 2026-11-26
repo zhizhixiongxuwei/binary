@@ -226,6 +226,8 @@ function inferredInputFormat(filename: string): string {
     exe: 'pe32+',
     ext4: 'ext4',
     gz: 'gzip',
+    hex: 'intel-hex',
+    ihx: 'intel-hex',
     img: 'docker-tar',
     iso: 'iso9660',
     jar: 'jar',
@@ -235,6 +237,7 @@ function inferredInputFormat(filename: string): string {
     rpm: 'rpm',
     sys: 'pe32+',
     tar: 'tar',
+    war: 'war',
     xz: 'xz',
     zip: 'zip',
   }
@@ -242,8 +245,8 @@ function inferredInputFormat(filename: string): string {
 }
 
 function demoAnalysisOptions(format: string): import('@/api/types').UploadAnalysisOption[] {
-  const binary = ['pe32+', 'elf64', 'macho-thin', 'class', 'jar', 'dex', 'apk', 'pyc']
-  const archive = ['zip', '7z', 'rar', 'tar', 'gzip', 'xz', 'deb', 'rpm', 'iso9660', 'ext4', 'jar', 'apk']
+  const binary = ['pe32+', 'elf64', 'macho-thin', 'class', 'jar', 'war', 'dex', 'apk', 'pyc', 'intel-hex', 'raw']
+  const archive = ['zip', '7z', 'rar', 'tar', 'gzip', 'xz', 'deb', 'rpm', 'iso9660', 'ext4', 'jar', 'war', 'apk']
   const container = ['docker-tar', 'oci-tar']
   const options: import('@/api/types').UploadAnalysisOption[] = [
     { mode: 'binary', supported: binary.includes(format) },
@@ -517,10 +520,11 @@ export function createDemoApiClient(options: DemoApiOptions = {}): ApiClient {
     taskCounter += 1
     const id = createdTaskId(taskCounter)
     const createdAt = `2026-07-30T10:${String(taskCounter).padStart(2, '0')}:00+08:00`
+    const format = upload.completed.detected_format ?? 'unknown'
     tasks.unshift({
       id,
       name: upload.input.filename,
-      input_type: inferredInputFormat(upload.input.filename),
+      input_type: format,
       analysis_mode: analysisMode,
       status: 'QUEUED',
       execution_status: 'UPLOADED',
@@ -546,7 +550,7 @@ export function createDemoApiClient(options: DemoApiOptions = {}): ApiClient {
         archive_name_id: '',
         node_type: 'file',
         depth: 0,
-        format: upload.input.filename.split('.').pop()?.toLowerCase() ?? '',
+        format,
         mime_type: upload.input.content_type,
         architecture: '',
         size_bytes: upload.input.size,
@@ -563,16 +567,7 @@ export function createDemoApiClient(options: DemoApiOptions = {}): ApiClient {
         source_parent: null,
       },
     ])
-    const supported =
-      analysisMode === 'binary'
-        ? ['pe32+', 'elf64', 'macho-thin', 'java-class', 'jar', 'apk', 'pyc'].includes(
-            inferredInputFormat(upload.input.filename),
-          )
-        : analysisMode === 'archive'
-          ? ['zip', '7z', 'rar', 'tar', 'gzip', 'xz', 'deb', 'rpm', 'iso9660', 'ext4', 'jar', 'apk'].includes(
-              inferredInputFormat(upload.input.filename),
-            )
-          : ['docker-tar', 'oci-tar'].includes(inferredInputFormat(upload.input.filename))
+    const supported = demoAnalysisOptions(format).some((option) => option.mode === analysisMode && option.supported)
     findTask(id).execution_status = supported ? 'UPLOADED' : 'UNSUPPORTED'
     const task = {
       task_id: id,
@@ -1495,6 +1490,7 @@ export function createDemoApiClient(options: DemoApiOptions = {}): ApiClient {
         input.filename,
         input.size,
         input.content_type,
+        input.allow_raw ?? false,
       ])
       const known = uploadByIdempotencyKey.get(intentKey)
       if (known) {
@@ -1517,6 +1513,7 @@ export function createDemoApiClient(options: DemoApiOptions = {}): ApiClient {
         id,
         filename: input.filename,
         content_type: input.content_type,
+        ...(input.allow_raw ? { allow_raw: true } : {}),
         part_size: DEMO_PART_SIZE,
         size_bytes: input.size,
         status: 'created',
@@ -1602,6 +1599,10 @@ export function createDemoApiClient(options: DemoApiOptions = {}): ApiClient {
           code: 'upload_incomplete',
         })
       }
+      const inferredFormat = inferredInputFormat(upload.input.filename)
+      const format = upload.input.allow_raw && !demoAnalysisOptions(inferredFormat).some((option) => option.supported)
+        ? 'raw'
+        : inferredFormat
       const completed: CompletedUpload = {
         ...upload.session,
         status: 'completed',
@@ -1609,16 +1610,15 @@ export function createDemoApiClient(options: DemoApiOptions = {}): ApiClient {
         sha256: String(uploadCounter).padStart(64, '0'),
         size_bytes: upload.input.size,
         validation_status: 'valid',
-        detected_category: inferredInputFormat(upload.input.filename) === 'docker-tar'
-          || inferredInputFormat(upload.input.filename) === 'ext4'
+        detected_category: format === 'docker-tar' || format === 'ext4'
           ? 'container'
           : ['zip', '7z', 'rar', 'tar', 'gzip', 'xz', 'deb', 'rpm', 'iso9660'].includes(
-                inferredInputFormat(upload.input.filename),
+                format,
               )
             ? 'archive'
             : 'binary',
-        detected_format: inferredInputFormat(upload.input.filename),
-        analysis_options: demoAnalysisOptions(inferredInputFormat(upload.input.filename)),
+        detected_format: format,
+        analysis_options: demoAnalysisOptions(format),
         tasks: [],
       }
       upload.completed = completed

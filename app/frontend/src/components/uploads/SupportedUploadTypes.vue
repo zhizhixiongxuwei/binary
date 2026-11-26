@@ -12,15 +12,15 @@ const groups = [
   {
     category: 'binary',
     icon: CodeXml,
-    title: '反编译分析',
-    formats: 'EXE、DLL、SYS、ELF、Mach-O、CLASS、JAR、WAR、EAR、DEX、APK、PYC',
+    title: '二进制分析',
+    formats: 'EXE、DLL、SYS、ELF、Mach-O、CLASS、JAR、WAR、EAR、DEX、APK、PYC；Intel HEX、IDA 数据库及 Cortex-M 候选支持识别',
   },
   {
     category: 'archive',
     icon: Archive,
     title: '归档导入',
     formats:
-      'ZIP、7Z、RAR、TAR、GZIP、XZ、DEB、RPM、ISO、EXT4、JAR、APK',
+      'ZIP、7Z、RAR、TAR、GZIP、XZ、DEB、RPM、ISO、EXT4、JAR、WAR、APK、MSI、DMG、PKG、LZOP、LHA、CHM、Android 与 Linux 固件镜像',
   },
   {
     category: 'container',
